@@ -653,6 +653,31 @@ function Diag.start(Main: any)
 			end
 			sim:_eliminate(me, killer)
 			return ("eliminated %d by %d"):format(me, killer)
+		elseif op == "conquer" then
+			-- (this fork: passport check) solo only: the biggest AI nations fall to the local player
+			-- (Sim._eliminate), as a conquest would: the NEW COUNTRY toast, the tracker's stamp and the
+			-- match's report all take their real path. `conquer [n]`: n nations (1 without a number).
+			local sim = session:local_sim()
+			if sim == nil or session.mode ~= 1 or st == nil or st.local_owner == 0 then
+				return "not in a solo match"
+			end
+			local me = st.local_owner
+			local want = math.clamp(math.floor(tonumber(words[2]) or 1), 1, 20)
+			local ids = {}
+			for _, r in st:ranking() do
+				if #ids >= want then
+					break
+				end
+				if r.id ~= me and r.kind == 0 then
+					table.insert(ids, r.id)
+				end
+			end
+			local names = {}
+			for _, id in ids do
+				table.insert(names, tostring(st:owner_name(id)))
+				sim:_eliminate(id, me)
+			end
+			return ("conquered %d: %s"):format(#names, table.concat(names, ", "))
 		elseif op == "credit" then
 			-- takeover check: the server (Studio + AF_DIAG) stores a test takeover credit
 			local net = session.env.net
@@ -693,8 +718,474 @@ function Diag.start(Main: any)
 				end
 			end
 			return "no bordering owner"
+		elseif op == "mission" then
+			-- (this fork) the story Campaign without playing it out (UI/CampaignRun):
+			--   `mission start m03`   start that mission's match ("start false": it is locked, win the one before;
+			--                         `mission start m03 open`: the ones before count as won on this client)
+			--   `mission won|lost`    decide the mission that is running now: its result panel comes up and
+			--                         the solo report goes out (the server still wants a match of a minute)
+			--   `mission say <beat>`  play one of the mission's radio lines (spawn, half, close, ...)
+			--   `mission`             what is running
+			-- (this fork: story) the story's cutscenes and cast (UI/StoryScene, UI/Campaign; `scene` is below):
+			--   `scene <id>`          play a scene: prologue, epilogue, m03.intro, m03.outro, m03.fail
+			--                         (answers "scene <id> steps=N"; "no scene <id>" when the data has none)
+			--                         also ending_good, ending_bad
+			--   `scene next`          what one press does: the line shows whole, or the next step comes
+			--   `scene skip`          end the scene now (the Skip button)
+			--   `scene jump <n>`      straight to step n of the scene on screen (the board drawn at once)
+			--   `scene choose <k>`    pick option k of the choice on screen (records the ending, plays it)
+			--   `scene`               what is playing: "m03.intro 2/8 say typing | <board>", or "no scene"
+			--   `stage <id> <n>`      play scene <id> and jump to its step n (e.g. `stage epilogue 13`)
+			--   `ending good|bad`     play that ending (nothing recorded)
+			--   `endings`             the endings seen ([ui] story_endings); `endings reset` forgets them,
+			--                         `endings add <id>` records one as seen
+			--   `win campaign cast`   the mission window on its Characters page (`cast` | `villains` |
+			--                         `endings`; also `win villains`, `win endings`)
+			-- (`mission won` on a mission without a star plays its outro first, then the panel: `scene skip`)
+			local ui = Main.ui
+			local run = ui and ui.campaign_run
+			if run == nil then
+				return "no campaign"
+			end
+			local w = words[2]
+			if w == "start" then
+				local id = words[3] or "m01"
+				if words[4] == "open" then
+					-- (this fork: story) `mission start m04 open`: the missions before it count as won on
+					-- this client (its copy of the progress only; the server's stays as it is)
+					local Data = require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront").Data.Campaign) :: any
+					local prog = (require(script.Parent.Parent.UI.ProgressStore) :: any).campaign()
+					for i = 1, Data.index(id) - 1 do
+						local lid = Data.LEVELS[i].id
+						prog[lid] = math.max(tonumber(prog[lid]) or 0, 1)
+					end
+				end
+				return "start " .. tostring(run:start(id))
+			elseif w == "won" or w == "lost" then
+				if not run.active or run.level == nil then
+					return "no mission running"
+				end
+				run:_settle(w, if w == "lost" then "over" else nil)
+			elseif w == "say" and run.level ~= nil then
+				run:_say(run.level.beats[words[3] or "spawn"])
+			end
+			return ("active=%s level=%s outcome=%s result_open=%s wall=%.0f"):format(
+				tostring(run.active),
+				tostring(run.level and run.level.id),
+				tostring(run._outcome),
+				tostring(run.result_open),
+				tonumber(run._wall) or 0
+			)
+		elseif op == "event" then
+			-- (this fork: story) the running mission's mid-match events (UI/CampaignRun, UI/StoryEvents):
+			--   `event list`          every event of this run: "n id when: what [fired 75s]"
+			--   `event fire <id|n>`   that event now, whatever its moment (fired before or not): its line,
+			--                         card, ping, effect, and its moves (after its card, `event next`)
+			--   `event next`          what one press on the story card does
+			--   `event`               how far the run is, what is on screen, what the last one did
+			local ui = Main.ui
+			local run = ui and ui.campaign_run
+			if run == nil or type(run.event_status) ~= "function" then
+				return "no campaign"
+			end
+			local w = words[2]
+			if w == "list" then
+				local rows = run:event_list()
+				return if #rows > 0 then table.concat(rows, "\n") else "no events (no mission running?)"
+			elseif w == "fire" then
+				return run:event_fire(words[3])
+			elseif w == "next" then
+				return run:event_next()
+			end
+			return run:event_status()
+		elseif op == "obj" then
+			-- (round 5) the running mission's objectives (UI/CampaignRun, UI/ObjectiveRun):
+			--   `obj`                          one line an objective, the stars a win now brings, the last moves
+			--   `obj done|fail|active <slot>`  objective <slot> (0 main, 1-2 bonus) set so now
+			local ui = Main.ui
+			local run = ui and ui.campaign_run
+			if run == nil or type(run.obj_status) ~= "function" then
+				return "no campaign"
+			end
+			local w = words[2]
+			if w == "done" or w == "fail" or w == "active" then
+				return run:obj_force(tonumber(words[3]) or 0, if w == "fail" then "failed" else w)
+			elseif w == "units" then
+				--   `obj units`   the campaign units and the lent ones: the client's has_unlock, the Sim's bits
+				local sim = session:local_sim()
+				local me = if st ~= nil then st.local_owner or 0 else 0
+				local parts = {}
+				for _, key in { "fortress", "commandos", "eraser", "paratroopers", "reinforce", "emp", "orbital", "artillery" } do
+					table.insert(parts, ("%s=%s"):format(key, tostring(session:has_unlock(key))))
+				end
+				local lend = {}
+				for k in (session.solo_lend or {}) do
+					table.insert(lend, k)
+				end
+				table.sort(lend)
+				return ("mode=%s sim_bits=%s lend=[%s] %s"):format(
+					tostring(session.mode),
+					if sim ~= nil and me ~= 0 and sim.o_unlock ~= nil then tostring(sim.o_unlock[me]) else "-",
+					table.concat(lend, ","),
+					table.concat(parts, " ")
+				)
+			end
+			return run:obj_status()
+		elseif op == "scene" then
+			-- (this fork: story) `scene <id>` | `scene next` | `scene skip` | `scene`: the story's cutscenes
+			-- (UI/StoryScene), documented with `mission` above
+			local ui = Main.ui
+			local story = ui and ui.story
+			if story == nil then
+				return "no story"
+			end
+			local w = words[2]
+			if w == nil or w == "" then
+				return story:status()
+			elseif w == "next" then
+				story:advance()
+				return "scene next: " .. story:status()
+			elseif w == "skip" then
+				-- (whatever the stage shows goes: a scene, a `stage` jump, an ending, a fade left over)
+				story:skip()
+				if type(story.close_now) == "function" and story.visible and not story.is_open then
+					story:close_now()
+				end
+				return "scene skip: " .. (if story.is_open then story:status() else "closed")
+			elseif w == "jump" and type(story.jump) == "function" then
+				story:jump(tonumber(words[3]) or 1)
+				return "scene jump: " .. story:status()
+			elseif w == "choose" and type(story.choose) == "function" then
+				local ok = story:choose(tonumber(words[3]) or 1)
+				return ("scene choose %s: %s"):format(tostring(ok), story:status())
+			end
+			local Data = require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront").Data.Campaign) :: any
+			local scene = if type(Data.scene) == "function" then Data.scene(w) else nil
+			if scene == nil and w == "prologue" then
+				scene = Data.PROLOGUE
+			elseif scene == nil and w == "epilogue" then
+				scene = Data.EPILOGUE
+			end
+			if type(scene) ~= "table" or type(scene.steps) ~= "table" then
+				return "no scene " .. w
+			end
+			if not story:play(scene) then
+				return "scene " .. w .. " steps=0"
+			end
+			return ("scene %s steps=%d"):format(w, #scene.steps)
+		elseif op == "stage" then
+			-- (this fork: story) `stage <scene id> <n>`: that scene at step n, its board as the steps before
+			-- it leave it (documented with `mission` above)
+			local ui = Main.ui
+			local story = ui and ui.story
+			if story == nil or type(story.jump) ~= "function" then
+				return "no story"
+			end
+			local id = words[2] or "prologue"
+			local Data = require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront").Data.Campaign) :: any
+			local scene = if type(Data.scene) == "function" then Data.scene(id) else nil
+			if scene == nil and id == "prologue" then
+				scene = Data.PROLOGUE
+			elseif scene == nil and id == "epilogue" then
+				scene = Data.EPILOGUE
+			end
+			if type(scene) ~= "table" or not story:play(scene) then
+				return "no scene " .. id
+			end
+			story:jump(tonumber(words[3]) or 1)
+			return "stage: " .. story:status()
+		elseif op == "ending" then
+			-- (this fork: story) `ending good|bad`: that ending's scene (nothing recorded)
+			local ui = Main.ui
+			local story = ui and ui.story
+			if story == nil or type(story.play_ending) ~= "function" then
+				return "no story"
+			end
+			local id = words[2] or "good"
+			if not story:play_ending(id) then
+				return "no ending " .. id
+			end
+			return ("ending %s: %s"):format(id, story:status())
+		elseif op == "endings" then
+			-- (this fork: story) `endings` | `endings reset` | `endings add <id>`: the [ui] setting
+			-- story_endings (what the Campaign window's "Endings n/2" counts)
+			local ui = Main.ui
+			if ui == nil or ui.ctx == nil then
+				return "no ui"
+			end
+			local SS = require(script.Parent.Parent.UI.StoryStage) :: any
+			local c = ui.ctx
+			if words[2] == "reset" then
+				c:set_setting(SS.ENDINGS_KEY, {})
+			elseif words[2] == "add" and words[3] ~= nil then
+				c:set_setting(SS.ENDINGS_KEY, SS.with_ending(c:setting(SS.ENDINGS_KEY, nil), words[3]))
+			end
+			local Data = require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront").Data.Campaign) :: any
+			local seen = SS.seen(c:setting(SS.ENDINGS_KEY, nil))
+			local ids = {}
+			for id in seen do
+				table.insert(ids, id)
+			end
+			table.sort(ids)
+			local n, total = SS.count_seen(Data, seen)
+			if ui.campaign ~= nil and ui.campaign.is_open then
+				ui.campaign:show_page(ui.campaign._show)
+			end
+			return ("endings %d/%d seen=%s"):format(n, total, table.concat(ids, ","))
+		elseif op == "tops" then
+			-- (this fork) `tops`: where everything at the top of the screen is (logical px: x,y-x2,y2) and
+			-- which pairs lie on each other. The check for UIRoot._stack_top (the top centre column).
+			local ui = Main.ui
+			if ui == nil or ui.ctx == nil then
+				return "no ui"
+			end
+			local items: { any } = {}
+			local function add(name: string, owner: any, node: any)
+				if owner == nil or node == nil or owner.visible == false or not node.visible then
+					return
+				end
+				local r = node:get_global_rect()
+				if r.Width > 1 and r.Height > 1 then
+					table.insert(items, { name, r })
+				end
+			end
+			table.insert(items, { "row", ui.ctx.airship_bar })
+			add("status", ui.top, ui.top and ui.top.panel)
+			add("spawn", ui.spawn, ui.spawn and ui.spawn.panel)
+			add("alert", ui.alert, ui.alert and ui.alert.panel)
+			add("board", ui.board, ui.board and ui.board.panel)
+			add("rank", ui.board, ui.board and ui.board._pill)
+			add("tutorial", ui.tutorial, ui.tutorial and ui.tutorial._card)
+			local run = ui.campaign_run
+			if run ~= nil and run.active then
+				add("goal", run.hud, run._pill)
+				add("radio", run.hud, run._radio)
+			end
+			add("toast", ui.stamp_toast, ui.stamp_toast and ui.stamp_toast.card)
+			add("daily", ui.daily_toast, ui.daily_toast and ui.daily_toast.card) -- (round 4)
+			add("hype", ui.hype, ui.hype and ui.hype.card) -- (round 4, agent J)
+			add("notices", ui.notices, ui.notices and ui.notices._stack)
+			add("coach", ui.coach, ui.coach and ui.coach._card)
+			local out, hits = {}, {}
+			for i, a in items do
+				local r = a[2]
+				table.insert(out, ("%s %d,%d-%d,%d"):format(a[1], r.Min.X, r.Min.Y, r.Max.X, r.Max.Y))
+				for j = i + 1, #items do
+					local q = items[j][2]
+					if r.Min.X < q.Max.X - 1 and q.Min.X < r.Max.X - 1 and r.Min.Y < q.Max.Y - 1 and q.Min.Y < r.Max.Y - 1 then
+						table.insert(hits, a[1] .. "+" .. items[j][1])
+					end
+				end
+			end
+			return ("vp %dx%d | %s | OVERLAPS: %s"):format(
+				ui.ctx.vp.X,
+				ui.ctx.vp.Y,
+				table.concat(out, " | "),
+				if #hits > 0 then table.concat(hits, ", ") else "none"
+			)
+		elseif op == "toast" then
+			-- (this fork) `toast FR DE ...`: the Passport's "new country" toast for those codes, as a match
+			-- would show them (UI/StampToast), to look at it without conquering anyone
+			local ui = Main.ui
+			if ui == nil or ui.stamp_toast == nil then
+				return "no toast"
+			end
+			for i = 2, #words do
+				ui.stamp_toast:show(string.upper(words[i]), 7 + i)
+			end
+			return "toast " .. tostring(#words - 1)
+		elseif op == "hype" then
+			-- (round 4, agent J) the match's hype moments (UI/Hype): `hype` status | `hype land 25` |
+			-- `hype rank [again]` | `hype comeback` | `hype danger` | `hype conquer [n] [stamp]` | `hype clear`
+			local ui = Main.ui
+			if ui == nil or ui.hype == nil then
+				return "no hype"
+			end
+			return ui.hype:dev(words)
+		elseif op == "cards" then
+			-- (round 5, agent M) war cards (Data/WarCards, Core/SimCards, UI/WarCards): `cards [list]` (my
+			-- record, the window, the row) | `cards now [moment]` (solo: an offer now, that moment's odds) |
+			-- `cards pick <n>` (card n of the offer on screen) | `cards give <key>` (solo: take a card now)
+			local ui = Main.ui
+			local sub = words[2] or "list"
+			local me = if st ~= nil then st.local_owner or 0 else 0
+			if st == nil or me == 0 then
+				return "not in a match"
+			end
+			if sub == "now" or sub == "give" then
+				local sim = session:local_sim()
+				if sim == nil or session.mode ~= 1 then
+					return "solo only (a public match deals every 2 minutes)"
+				end
+				if not sim.cards_on then
+					return "this match has no war cards"
+				end
+				session:_settle_step()
+				if sub == "now" then
+					local keys = sim:card_deal(me, tonumber(words[3]))
+					return if keys ~= nil then "dealt " .. table.concat(keys, ",") else "not dealt (not alive / spawned?)"
+				end
+				local key = words[3] or ""
+				local WarCards = require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront").Data.WarCards)
+				if WarCards.get(key) == nil then
+					return "no card " .. key
+				end
+				sim._card_dev_n += 1
+				sim:_card_take(me, key, 100000 + sim._card_dev_n, false)
+				return "took " .. key
+			elseif sub == "pick" then
+				local n = tonumber(words[3]) or 1
+				if ui ~= nil and ui.war_cards ~= nil and ui.war_cards:pick(n) then
+					return "picked " .. n
+				end
+				local rec = st.cards ~= nil and st.cards[me] or nil
+				local o = rec ~= nil and rec.offer or nil
+				if o == nil or o.keys[n] == nil then
+					return "no offer"
+				end
+				Main.ui.ctx:send({ type = "card", uid = o.moment, kind = o.keys[n] })
+				return "sent " .. o.keys[n]
+			end
+			local rec = st.cards ~= nil and st.cards[me] or nil
+			local parts = { string.format("on=%s tick=%d since=%d", tostring(st.cards_on), st.tick, st.playing_since or -1) }
+			if rec ~= nil then
+				local o = rec.offer
+				table.insert(
+					parts,
+					if o ~= nil then string.format("offer m%d dl%d [%s]", o.moment, o.deadline, table.concat(o.keys, ",")) else "offer -"
+				)
+				local act = {}
+				for _, e in rec.active do
+					local left = ""
+					if e.left ~= nil then
+						for k, v in e.left do
+							left ..= k .. "=" .. v
+						end
+					end
+					table.insert(act, string.format("%s(ends %d%s)", e.key, e.ends, if left ~= "" then " " .. left else ""))
+				end
+				table.insert(parts, "active [" .. table.concat(act, " ") .. "]")
+				local owned = {}
+				for k in rec.owned do
+					table.insert(owned, k)
+				end
+				table.sort(owned)
+				table.insert(parts, string.format("picks %d owned [%s]", rec.picks or 0, table.concat(owned, ",")))
+			end
+			if ui ~= nil and ui.war_cards ~= nil then
+				table.insert(parts, "ui " .. ui.war_cards:status())
+				table.insert(parts, "row [" .. table.concat(ui.war_row:chips(), " ") .. "]")
+			end
+			local sim = session:local_sim()
+			if sim ~= nil and sim.cards_on then
+				table.insert(
+					parts,
+					string.format(
+						"sim growth %.2f income %.2f cap %.2f atk %.2f def %.2f spd %.2f boats %.2f gold %d troops %d",
+						sim.c_growth[me], sim.c_income[me], sim.c_cap[me], sim.c_attack[me], sim.c_defense[me],
+						sim.c_speed[me], sim.c_boats[me], sim.o_gold[me], sim.o_troops[me]
+					)
+				)
+			end
+			return table.concat(parts, " | ")
+		elseif op == "daily" then
+			-- (this fork, round 4) the daily challenges (UI/DailyStore, Data/Daily): `daily` (what this client
+			-- holds), `daily open|close`, `daily claim <slot>|streak`, `daily card [slot]` (the in-match card),
+			-- `daily sync`. The server's side: `af_srv_cmd` `daily done <n>` / `daily day +1` / `daily reset`.
+			local ui = Main.ui
+			local DS = ui and ui.daily and require(script.Parent.Parent.UI.DailyStore)
+			if DS == nil then
+				return "no daily"
+			end
+			local sub = words[2]
+			if sub == "open" then
+				if not ui.daily.is_open then
+					ui:open_daily()
+				end
+			elseif sub == "close" then
+				ui.daily:close()
+			elseif sub == "claim" then
+				local ok = if words[3] == "streak"
+					then DS.claim_streak(session)
+					else DS.claim(session, tonumber(words[3]) or 1)
+				return "claim sent=" .. tostring(ok)
+			elseif sub == "card" then
+				local st = DS.state()
+				local Daily = require(game:GetService("ReplicatedStorage").Airfront.Data.Daily)
+				local slot = tonumber(words[3]) or 1
+				ui.daily_toast:show(slot, Daily.pick(if st then st.day else Daily.day(os.time()))[slot])
+				return "card " .. slot
+			elseif sub == "sync" then
+				DS.tick(session)
+			end
+			local st = DS.state()
+			if st == nil then
+				return "no state yet"
+			end
+			local parts = {}
+			for _, r in DS.rows() do
+				table.insert(
+					parts,
+					("%d %s %d/%d%s"):format(r.slot, r.def.id, r.n, r.def.goal, if r.claimed then " paid" elseif r.done then " DONE" else "")
+				)
+			end
+			local rect = ""
+			if ui.daily.is_open then
+				local r = ui.daily._panel:get_view_rect()
+				rect = (" rect=%d,%d,%d,%d"):format(r.Min.X, r.Min.Y, r.Max.X, r.Max.Y)
+			end
+			return ("day %d | %s | streak day %d%s | claimable %d | left %ds | open=%s%s"):format(
+				st.day,
+				table.concat(parts, ", "),
+				st.streak.day,
+				if st.streak.claimed then " claimed" else "",
+				DS.claimable(),
+				math.floor(DS.left()),
+				tostring(ui.daily.is_open),
+				rect
+			)
+		elseif op == "titlefit" then
+			-- (this fork) `titlefit <w> <h>`: lay the title screen out for a window of that many logical px and
+			-- say where the wordmark, the chips and the hub's panels land (TitleScreen._fit_head), then lay it out for
+			-- the real window again. Numbers only: the picture on screen is not that window's.
+			local ui = Main.ui
+			local t = ui and ui.title
+			if t == nil then
+				return "no title"
+			end
+			local ctx = ui.ctx
+			local vp0, compact0 = ctx.vp, ctx.compact
+			local vp = Vector2.new(tonumber(words[2]) or vp0.X, tonumber(words[3]) or vp0.Y)
+			ctx.vp = vp
+			ctx.compact = vp.Y < 560.0 or vp.X < 900.0
+			t:apply_layout()
+			local w1 = t._word:get_combined_minimum_size()
+			local w2 = t._word2:get_combined_minimum_size()
+			local tag = t._tag_row:get_combined_minimum_size()
+			local hs = t._head:get_combined_minimum_size()
+			local ch, pb, nv, dk = t._chips_row, t._pub, t._nav, t._dock
+			local dks = dk:get_combined_minimum_size()
+			local pbs = pb:get_combined_minimum_size()
+			local nvs = nv:get_combined_minimum_size()
+			local dock_top = vp.Y - dks.Y + dk.offset_bottom
+			local res = ("vp %dx%d compact=%s px=%.1f word=%.0f..%.0f word2 w=%.0f tag w=%.0f head y=%.0f..%.0f | "
+				.. "bar max=%.0f,%.0f chips x=%.0f..%.0f y=%.0f..%.0f | dock x=%.0f..%.0f y=%.0f..%.0f "
+				.. "list x=%.0f..%.0f y=%.0f..%.0f vis=%s nav x=%.0f..%.0f y=%.0f..%.0f vis=%s"):format(
+				vp.X, vp.Y, tostring(ctx.compact), t._word.px or -1, vp.X * 0.5 - w1.X * 0.5, vp.X * 0.5 + w1.X * 0.5,
+				w2.X, tag.X, t._head.offset_top, t._head.offset_top + hs.Y,
+				ctx.airship_bar.Max.X, ctx.airship_bar.Max.Y,
+				ch.offset_left, ch.offset_right, ch.offset_top, ch.offset_bottom,
+				vp.X * 0.5 - dks.X * 0.5, vp.X * 0.5 + dks.X * 0.5, dock_top, dock_top + dks.Y,
+				pb.offset_left, pb.offset_left + pbs.X, vp.Y + pb.offset_bottom - pbs.Y, vp.Y + pb.offset_bottom,
+				tostring(pb.visible),
+				vp.X * 0.5 - nvs.X * 0.5, vp.X * 0.5 + nvs.X * 0.5, vp.Y + nv.offset_bottom - nvs.Y, vp.Y + nv.offset_bottom,
+				tostring(nv.visible)
+			)
+			ctx.vp, ctx.compact = vp0, compact0
+			t:apply_layout()
+			return res
 		elseif op == "win" then
-			-- the windows over a dim: `win help|maps|locker|arsenal` opens one; `win` says which are open
+			-- the windows over a dim: `win help|maps|locker|arsenal|themes` opens one; `win` says which are open
 			local ui = Main.ui
 			if ui == nil then
 				return "no ui"
@@ -708,8 +1199,46 @@ function Diag.start(Main: any)
 				ui:open_locker()
 			elseif w == "arsenal" then
 				ui:open_arsenal(nil, "title")
+			elseif w == "passport" and ui.passport ~= nil and not ui.passport.is_open then
+				-- (this fork: the Country Passport; `win passport <page>` opens on that page)
+				ui:open_passport(words[3])
+			elseif w == "daily" and ui.daily ~= nil and not ui.daily.is_open then
+				ui:open_daily() -- (round 4)
+			elseif (w == "campaign" or w == "villains" or w == "endings") and type(ui.open_campaign) == "function" then
+				-- (this fork: story) `win campaign cast|villains|endings` (or `win villains`, `win endings`):
+				-- the mission window on that page
+				local page = if w == "campaign" then words[3] else w
+				if page ~= nil and ui.campaign ~= nil then
+					if not ui.campaign.is_open then
+						ui:open_campaign()
+					end
+					if type(ui.campaign.show_page) == "function" then
+						ui.campaign:show_page(page)
+					else
+						ui.campaign:show_cast(page == "cast")
+					end
+				else
+					ui:open_campaign()
+				end
+			elseif w == "themes" and not ui.theme_picker.is_open then
+				-- (this fork: Map Themes; `win themes <id>` also presses that theme's card)
+				ui:open_themes()
 			end
-			local wins = { help = ui.help, maps = ui.map_picker, locker = ui.locker, arsenal = ui.arsenal }
+			if w == "themes" and words[3] ~= nil then
+				ui.theme_picker:_on_card(words[3])
+			end
+			local wins = {
+				help = ui.help,
+				maps = ui.map_picker,
+				locker = ui.locker,
+				arsenal = ui.arsenal,
+				themes = ui.theme_picker,
+				passport = ui.passport,
+				daily = ui.daily,
+				campaign = ui.campaign,
+				villains = ui.campaign,
+				endings = ui.campaign,
+			}
 			local rect = ""
 			if wins[w] ~= nil then
 				-- (the window's rect in viewport px, for a test click on its ground)
@@ -1013,6 +1542,52 @@ function Diag.start(Main: any)
 					sim.o_gold[me] or 0,
 					sim:reinforce_wait(me)
 				)
+			elseif words[2] == "lend" then
+				-- (round 5, agent N) solo only, nothing saved: lend <all|key ...> = the units this match
+				-- plays with on top of the owned ones, as a story mission lends them (Session.solo_lend);
+				-- `all` = the six round-5 units
+				if session.mode ~= 1 or session:local_sim() == nil then
+					return "not in a solo match"
+				end
+				local keys = {}
+				for i = 3, #words do
+					table.insert(keys, words[i])
+				end
+				if #keys == 0 or keys[1] == "all" then
+					keys = { "paratroopers", "emp", "orbital", "fortress", "commandos", "eraser" }
+				end
+				local lend = {}
+				for _, k in keys do
+					lend[k] = true
+				end
+				session.solo_lend = lend
+				session:_apply_own_unlocks()
+				local sim = session:local_sim()
+				return ("lent %s unlock=%s"):format(
+					table.concat(keys, ","),
+					tostring(sim and st and sim.o_unlock[st.local_owner])
+				)
+			elseif words[2] == "call" then
+				-- (round 5, agent N) call <reinforce|commandos>: the order, through the UI's send
+				ui.ctx:send({ type = "reinforce", kind = words[3] or "reinforce" })
+				return "called " .. tostring(words[3] or "reinforce")
+			elseif words[2] == "wait" then
+				-- (round 5, agent N) the new units' cooldowns (s) as the client sees them, the commandos'
+				-- arming window, and (solo) the Sim's fortress count
+				if ui.ctx.rules == nil then
+					return "not in a match"
+				end
+				local parts = {}
+				for _, k in { "paratroopers", "emp", "orbital", "commandos", "eraser" } do
+					table.insert(parts, ("%s=%.1f"):format(k, ui.ctx.rules:arsenal_wait(k)))
+				end
+				local sim = session:local_sim()
+				local me = if st ~= nil then st.local_owner else 0
+				return ("%s elite=%s forts=%s"):format(
+					table.concat(parts, " "),
+					tostring(st and st.commandos_until and st.commandos_until[me]),
+					tostring(sim and sim.fortress_count)
+				)
 			elseif words[2] == "fire" then
 				-- fire <kind>: launch at the nearest land that isn't mine, through the UI's send
 				local sim = session:local_sim()
@@ -1269,7 +1844,19 @@ function Diag.start(Main: any)
 			if st == nil or st.local_owner == 0 then
 				return "not in a match"
 			end
-			local kind = tonumber(words[2]) or 4
+			local kind = tonumber(words[2])
+			if kind == nil and words[2] ~= nil then
+				-- (round 5, agent N) by name too: `build fortress`
+				local D = require(
+					game:GetService("ReplicatedStorage"):WaitForChild("Airfront"):WaitForChild("Core"):WaitForChild("Defs")
+				) :: any
+				for k = 0, D.STRUCT_KIND_COUNT - 1 do
+					if D.STRUCT_NAMES[k] == words[2] then
+						kind = k
+					end
+				end
+			end
+			kind = kind or 4
 			local me = st.local_owner
 			local map = st.map
 			local tile = -1
@@ -1469,7 +2056,13 @@ function Diag.start(Main: any)
 				task.wait(4)
 				return ("results open=%s, next match open=%s"):format(tostring(ui.over.is_open), tostring(ui.next_match.is_open))
 			elseif words[2] == "press" then
-				-- `next press solo|public`: as if that button were pressed
+				-- `next press solo|public|story`: as if that button were pressed; `next press no`: the
+				-- question's "Not now" (the Solo / Online cards come up)
+				if words[3] == "no" and ui.next_match._ask_no ~= nil then
+					ui.next_match._ask_no.pressed:Fire()
+					task.wait(0.6)
+					return ("not now: asking=%s open=%s"):format(tostring(ui.next_match._asking), tostring(ui.next_match.is_open))
+				end
 				local sig = ui.next_match[words[3] or ""]
 				if sig == nil or not ui.next_match.is_open then
 					return "not open, or no such button"
@@ -1593,7 +2186,7 @@ function Diag.start(Main: any)
 			end
 			sim.o_gold[st.local_owner] = tonumber(words[2]) or 10000000
 			return ("gold %.0f"):format(sim.o_gold[st.local_owner])
-		elseif op == "conquer" then
+		elseif op == "conquer_near" then -- (upstream's `conquer`; ours above took the name)
 			-- solo only: the local player conquers the owner whose start is nearest its own (or owner
 			-- <id>), so the conquest popup (the flag + "+ gold") shows near the camera.
 			local sim = session:local_sim()
@@ -1953,7 +2546,19 @@ function Diag.start(Main: any)
 			return table.concat(out, "\n")
 		elseif op == "uistats" then
 			local W = require(script.Parent.Parent.UI.Widgets) :: any
-			return ("errors caught=%d reported=%d time=%.2f"):format(W.errors.caught, W.errors.reported, W.time)
+			-- (round 6, agent R) `uistats [s]`: also whole-tree layouts a second over s seconds (W.stats)
+			local secs = tonumber(words[2])
+			local extra = ""
+			if secs ~= nil then
+				local n0, f0, t0 = W.stats.full_layouts or 0, W.stats.forced_layouts or 0, os.clock()
+				task.wait(math.clamp(secs, 1, 30))
+				local dt = os.clock() - t0
+				extra = (" full_layouts/s=%.1f (mid-frame %.1f)"):format(
+					((W.stats.full_layouts or 0) - n0) / dt,
+					((W.stats.forced_layouts or 0) - f0) / dt
+				)
+			end
+			return ("errors caught=%d reported=%d time=%.2f%s"):format(W.errors.caught, W.errors.reported, W.time, extra)
 		elseif op == "gf" then
 			-- gameplay-fixer probe (review_gameplay.md verification)
 			local P = script.Parent:FindFirstChild("GameplayFixerProbe")

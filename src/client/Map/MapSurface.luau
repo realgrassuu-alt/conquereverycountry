@@ -1,19 +1,28 @@
 --!native
 -- The 2D map surface (terrain, territory and borders): one pixel per
 -- tile, nearest-neighbour upscaled (ResampleMode Pixelated) so tiles stay crisp squares at any zoom.
+-- (This fork: a map theme with `smooth` is upscaled bilinear instead (ResampleMode Default: soft edges,
+-- no pixel stairs); a theme's soft coast puts an alpha on coast tiles (Map/MapStyle) that the
+-- territory keeps (composite, paint_queue: a blend takes the terrain's alpha), so the backdrop shows
+-- through there; and a theme without `coast_border` draws no owner's border along the water: a water
+-- neighbour is not "another owner" (COAST_BORDER).)
 --
 -- Terrain and territory are composited on the CPU into one RGBA image of the map, split into
 -- image tiles of at most 1024 x 1024 (the client EditableImage limit), each shown by one ImageLabel
 -- that MapView moves every frame. Only one displayed EditableImage updates per frame (Roblox), so
 -- dirty rows are uploaded round-robin: one image tile per frame, all of its dirty 32-row bands.
---   terrain    terrain_pixel of the map's terrain bytes
+--   terrain    this fork: Map/MapStyle paints the map's terrain bytes in the player's map theme
+--              (Data/MapThemes; restyle() repaints on a change). Upstream's one look, kept for
+--              reference and its tests: terrain_pixel of the map's terrain bytes
 --              (map.tile_bytes: bit7 land, bit6 shoreline, bits0-4 magnitude), colours from
 --              OCEAN .. MOUNTAIN (e.g. highland #DCCB9E);
 --   territory  owned tiles blend the owner's colour at 150/255 (saturation 0.85) over the terrain,
 --              border tiles are opaque in the border colour (HSL lightness - 0.125), fallout ground is
---              opaque green noise.
+--              opaque: burning, ash or regrowing by its stage (ours: fallout_pixel; upstream's was
+--              green noise).
 -- The rules:
---   * border tile = a 4-neighbour has another owner (off the map counts as another owner);
+--   * border tile = a 4-neighbour has another owner (off the map counts as another owner; without
+--     COAST_BORDER a water neighbour does not, map.tile_bytes bit 7);
 --   * hovered owner: fill contrast x1.25 about mid-grey, border mixed 25% to white, border thickened
 --     by one tile (Chebyshev 1). The fill only for an owner of HOVER_FILL_MAX tiles or fewer: it
 --     means repainting every tile (see HOVER_FILL_MAX);
@@ -35,8 +44,14 @@ local Rules = core("Rules")
 local Cosmetics: any = if IS_ROBLOX
 	then require(game:GetService("ReplicatedStorage"):WaitForChild("Airfront"):WaitForChild("Data").Cosmetics) :: any
 	else (require :: any)("../../shared/Data/Cosmetics")
+-- (this fork: the terrain is painted in the player's map theme, Map/MapStyle)
+local MapStyle: any = if IS_ROBLOX
+	then require((script :: any).Parent:WaitForChild("MapStyle")) :: any
+	else (require :: any)("./MapStyle")
 
 local F_FALLOUT: number = Defs.F_FALLOUT
+local F_HOT: number = Defs.F_HOT
+local F_HEAL: number = Defs.F_HEAL
 
 local band = bit32.band
 local readu8, writeu8 = buffer.readu8, buffer.writeu8
@@ -54,6 +69,11 @@ MapSurface.HIGHLIGHT_BRIGHTEN = 0.25
 MapSurface.FRIENDLY_TINT = 0.35
 MapSurface.DEFENSE_CHECKER_DARKEN = 0.7
 MapSurface.DEFENSE_FILL_DARKEN = 0.85
+--- (this fork, the map theme's) an owner's border runs along its coasts too (upstream), or only where
+--- it meets another owner, unowned land or the map's edge
+MapSurface.COAST_BORDER = true
+--- (this fork, the map theme's) the image tiles are upscaled bilinear (else pixel-crisp)
+MapSurface.SMOOTH = false
 --- Client EditableImage limit (px per side).
 MapSurface.IMAGE_MAX = 1024
 MapSurface.BAND_ROWS = 32
@@ -170,10 +190,11 @@ local function hsl_to_rgb(h: number, s: number, l: number): (number, number, num
 	return hue(p, q, h + 1 / 3), hue(p, q, h), hue(p, q, h - 1 / 3)
 end
 
---- Darkened by `amount`: HSL lightness - amount.
+--- Darkened by `amount`: HSL lightness - amount (a negative amount lightens: a dark map theme's
+--- borders, Data/MapThemes `border_darken`).
 local function darken(r: number, g: number, b: number, amount: number): (number, number, number)
 	local h, s, l = rgb_to_hsl(r, g, b)
-	return hsl_to_rgb(h, s, math.max(0, l - amount))
+	return hsl_to_rgb(h, s, math.clamp(l - amount, 0, 1))
 end
 MapSurface.darken = darken
 
@@ -383,6 +404,9 @@ export type MapSurface = typeof(setmetatable(
 		_skins: { [number]: any },
 		budget_s: number,
 		uploaded: boolean?,
+		_theme: string,
+		_style_gen: number,
+		_styling: boolean,
 	},
 	MapSurface
 ))
@@ -463,6 +487,11 @@ function MapSurface.new(parent: Instance): MapSurface
 		_sweeps = {} :: { { owner: number, fill: boolean, y: number, other: number? } },
 		--- a step's time (STEP_BUDGET_S)
 		budget_s = MapSurface.STEP_BUDGET_S,
+		--- the map theme the terrain is painted in (Data/MapThemes id), a count of the paintings
+		--- started (restyle: a newer one wins), and whether one is being painted aside
+		_theme = "",
+		_style_gen = 0,
+		_styling = false,
 	}, MapSurface)
 	return self
 end
@@ -503,12 +532,13 @@ function MapSurface.set_map(self: MapSurface, map: any)
 	self.tile_bytes = of
 	local N = W * H
 	local terrain = buffer.create(N * 4)
-	for i = 0, N - 1 do
-		writeu32(terrain, i * 4, MapSurface.terrain_pixel(readu8(of, i)))
-		if i % 262144 == 262143 then
-			yield()
-		end
-	end
+	-- (this fork: the player's map theme paints it; upstream's one look is terrain_pixel)
+	local theme = MapStyle.active()
+	MapSurface.apply_look(theme)
+	MapStyle.fill(terrain, of, W, H, theme, MapStyle.is_polar(map, W, H), yield)
+	self._theme = theme.id
+	self._style_gen = (self._style_gen or 0) + 1 -- (a restyle of the map before this one: dropped)
+	self._styling = false
 	self.terrain = terrain
 	local comp = buffer.create(N * 4)
 	buffer.copy(comp, 0, terrain, 0, N * 4)
@@ -528,10 +558,10 @@ function MapSurface.set_map(self: MapSurface, map: any)
 			all_ok = all_ok and img ~= nil
 			local l = Instance.new("ImageLabel")
 			l.Name = string.format("Map_%d_%d", c, r)
-			l.BackgroundColor3 = MapSurface.BACKGROUND
+			l.BackgroundColor3 = MapSurface.background_of(theme)
 			l.BackgroundTransparency = if img then 1 else 0
 			l.BorderSizePixel = 0
-			l.ResampleMode = Enum.ResamplerMode.Pixelated
+			l.ResampleMode = if MapSurface.SMOOTH then Enum.ResamplerMode.Default else Enum.ResamplerMode.Pixelated
 			l.ScaleType = Enum.ScaleType.Stretch
 			l.Active = false
 			l.ZIndex = 1
@@ -556,11 +586,79 @@ function MapSurface.set_map(self: MapSurface, map: any)
 	end
 	self.ok = all_ok
 	if not all_ok then
-		warn("[RoWorld] map: EditableImage unavailable (memory budget) — parts of the map cannot be drawn")
+		warn("[CEC] map: EditableImage unavailable (memory budget) — parts of the map cannot be drawn")
 	end
 	self.ready = true
 	if self._state ~= nil then
+		self:refresh_palette() -- (the theme's territory look)
 		self:rebuild_all()
+	end
+	if MapStyle.active_id() ~= self._theme then
+		self:restyle() -- (the theme changed while this one was being painted)
+	end
+end
+
+--- The territory look of `theme` (Data/MapThemes): how strongly an owner's colour covers the ground,
+--- its saturation, and what its border loses in lightness. Palettes made after this use it
+--- (refresh_palette).
+function MapSurface.apply_look(theme: any)
+	MapSurface.TERRITORY_ALPHA = theme.alpha
+	MapSurface.SATURATION = theme.saturation
+	MapSurface.BORDER_DARKEN = theme.border_darken
+	MapSurface.COAST_BORDER = theme.coast_border ~= false
+	MapSurface.SMOOTH = theme.smooth == true
+end
+
+--- The colour behind `theme`'s map (impassable tiles, an image that could not be made).
+function MapSurface.background_of(theme: any): Color3
+	local hex = theme.background
+	return Color3.fromRGB(band(bit32.rshift(hex, 16), 255), band(bit32.rshift(hex, 8), 255), band(hex, 255))
+end
+
+--- Paints the map again in the active theme (MapStyle.set_active came first): the new terrain is
+--- built aside, yielding between slices when it may, then takes the old one's place and every tile is
+--- drawn over it (rebuild_all: a few frames; the picture changes from the top down). A call that
+--- arrives while another paints wins: the older one's terrain is dropped.
+function MapSurface.restyle(self: MapSurface)
+	local me = self :: any
+	local theme = MapStyle.active()
+	if not self.ready or self.tile_bytes == nil then
+		return -- (set_map paints in the active theme, and looks again when it ends)
+	end
+	if me._theme == theme.id and not me._styling then
+		return
+	end
+	me._style_gen = (me._style_gen or 0) + 1
+	local gen = me._style_gen
+	me._styling = true
+	local map, W, H, N = self.map, self.W, self.H, self.N
+	local terrain = buffer.create(N * 4)
+	MapStyle.fill(terrain, self.tile_bytes :: buffer, W, H, theme, MapStyle.is_polar(map, W, H), function()
+		if coroutine.isyieldable() then
+			task.wait()
+		end
+	end)
+	if me._style_gen ~= gen then
+		return -- (a newer call, or another map: theirs is the picture)
+	end
+	me._styling = false
+	if self.map ~= map or not self.ready then
+		return
+	end
+	self.terrain = terrain
+	me._theme = theme.id
+	MapSurface.apply_look(theme)
+	local bg = MapSurface.background_of(theme)
+	local mode = if MapSurface.SMOOTH then Enum.ResamplerMode.Default else Enum.ResamplerMode.Pixelated
+	for _, t in self.tiles do
+		t.label.BackgroundColor3 = bg
+		t.label.ResampleMode = mode
+	end
+	if self._state ~= nil and self._own ~= nil then
+		self:refresh_palette()
+		self:rebuild_all()
+	else
+		self:clear()
 	end
 end
 
@@ -739,19 +837,48 @@ local function dim(c: number, k: number): number
 	return math.floor(r * k) + math.floor(g * k) * 256 + math.floor(b * k) * 65536 + a * 16777216
 end
 
+-- Fallout ground (ours, 2026-12-05; upstream: opaque green noise). Each stage its own look, opaque, a
+-- hash per tile (Core/SimFallout has the stages; Map/FalloutGlow lays the moving glow on top):
+--   HOT   burnt red-black ground with orange-yellow embers (the brighter, the rarer);
+--   ASH   charcoal with a faint amber hazard hatch (diagonals FALLOUT_HATCH apart) and a few dim
+--         orange embers dying out;
+--   HEAL  the pale regrowth fringe: light straw ground with ash flecks.
+MapSurface.FALLOUT_HATCH = 7
+
+--- The fallout ground's RGBA at tile (x, y) for flags `fl` (F_FALLOUT set).
+function MapSurface.fallout_pixel(x: number, y: number, fl: number): number
+	local h = math.sin(x * 12.9898 + y * 78.233) * 43758.5453
+	h -= math.floor(h)
+	if band(fl, F_HOT) ~= 0 then
+		local e = h * h
+		return pack((0.30 + 0.70 * e) * 255, (0.07 + 0.55 * e * h) * 255, (0.03 + 0.10 * e * e) * 255, 255)
+	elseif band(fl, F_HEAL) ~= 0 then
+		if h < 0.18 then
+			return pack((0.46 + h * 0.3) * 255, (0.45 + h * 0.3) * 255, (0.41 + h * 0.3) * 255, 255)
+		end
+		local nz = h * 0.06
+		return pack((0.72 + nz) * 255, (0.74 + nz) * 255, (0.58 + nz) * 255, 255)
+	end
+	if h > 0.972 then
+		-- a dying ember
+		return pack((0.50 + (h - 0.972) * 6) * 255, 0.17 * 255, 0.05 * 255, 255)
+	end
+	local nz = h * 0.05
+	if (x + y) % MapSurface.FALLOUT_HATCH == 0 then
+		return pack((0.27 + nz) * 255, (0.23 + nz) * 255, (0.14 + nz) * 255, 255)
+	end
+	return pack((0.17 + nz) * 255, (0.165 + nz) * 255, (0.155 + nz) * 255, 255)
+end
+
 --- Territory overlay RGBA of tile i (alpha 0 = terrain only).
 function MapSurface.tile_pixel(self: MapSurface, i: number): number
 	local own = self._own :: buffer
 	local flags = self._flags :: buffer
 	local W, N = self.W, self.N
 	local x = i % W
-	if band(readu8(flags, i), F_FALLOUT) ~= 0 then
-		-- stale-nuke ground: (0.05, 0.55, 0.07) + hash noise * 0.05, opaque
-		local y = i // W
-		local h = math.sin(x * 12.9898 + y * 78.233) * 43758.5453
-		h -= math.floor(h)
-		local nz = h * 0.05
-		return pack((0.05 + nz) * 255, (0.55 + nz) * 255, (0.07 + nz) * 255, 255)
+	local fl = readu8(flags, i)
+	if band(fl, F_FALLOUT) ~= 0 then
+		return MapSurface.fallout_pixel(x, i // W, fl)
 	end
 	local o = readi32(own, i * 4)
 	if o <= 0 or o >= MAX_OWNERS then
@@ -763,12 +890,30 @@ function MapSurface.tile_pixel(self: MapSurface, i: number): number
 	local ns = if i < N - W then readi32(own, (i + W) * 4) else -1
 	local hl = o == self.hover
 	local border = nw ~= o or ne ~= o or nn ~= o or ns ~= o
+	local of = self.tile_bytes :: buffer
+	local coast_border = MapSurface.COAST_BORDER or of == nil -- (no terrain bytes: upstream's rule)
+	if border and not coast_border and (nw == 0 or ne == 0 or nn == 0 or ns == 0) then
+		-- (no border along the coast: a neighbour of nobody's that is water is not another owner)
+		border = (nw ~= o and (nw ~= 0 or readu8(of, i - 1) >= 128))
+			or (ne ~= o and (ne ~= 0 or readu8(of, i + 1) >= 128))
+			or (nn ~= o and (nn ~= 0 or readu8(of, i - W) >= 128))
+			or (ns ~= o and (ns ~= 0 or readu8(of, i + W) >= 128))
+	end
 	if not border and hl then
 		-- highlight thicken: Chebyshev distance 1 (the diagonals; never off the map here)
-		border = readi32(own, (i - W - 1) * 4) ~= o
-			or readi32(own, (i - W + 1) * 4) ~= o
-			or readi32(own, (i + W - 1) * 4) ~= o
-			or readi32(own, (i + W + 1) * 4) ~= o
+		if coast_border then
+			border = readi32(own, (i - W - 1) * 4) ~= o
+				or readi32(own, (i - W + 1) * 4) ~= o
+				or readi32(own, (i + W - 1) * 4) ~= o
+				or readi32(own, (i + W + 1) * 4) ~= o
+		else
+			local a, b = readi32(own, (i - W - 1) * 4), readi32(own, (i - W + 1) * 4)
+			local c, d = readi32(own, (i + W - 1) * 4), readi32(own, (i + W + 1) * 4)
+			border = (a ~= o and (a ~= 0 or readu8(of, i - W - 1) >= 128))
+				or (b ~= o and (b ~= 0 or readu8(of, i - W + 1) >= 128))
+				or (c ~= o and (c ~= 0 or readu8(of, i + W - 1) >= 128))
+				or (d ~= o and (d ~= 0 or readu8(of, i + W + 1) >= 128))
+		end
 	end
 	local def = readu8(self.defended, i) ~= 0
 	if border then
@@ -835,10 +980,11 @@ local function composite(self: MapSurface, i: number)
 		local r = (t % 256) * g + (over % 256) * f
 		local gg = ((t // 256) % 256) * g + ((over // 256) % 256) * f
 		local b = ((t // 65536) % 256) * g + ((over // 65536) % 256) * f
+		-- (the terrain's alpha: 255 but on a soft coast tile, MapStyle)
 		writeu32(
 			self.comp,
 			k,
-			math.floor(r + 0.5) + math.floor(gg + 0.5) * 256 + math.floor(b + 0.5) * 65536 + 4278190080
+			math.floor(r + 0.5) + math.floor(gg + 0.5) * 256 + math.floor(b + 0.5) * 65536 + (t - t % 16777216)
 		)
 	end
 end
@@ -866,6 +1012,8 @@ local function paint_queue(self: MapSurface, head: number, last: number)
 	local hover_fill = (self :: any)._hover_fill == true
 	local W, N = self.W, self.N
 	local W4 = W * 4
+	local of = self.tile_bytes :: buffer
+	local coast_border = MapSurface.COAST_BORDER or of == nil -- (no terrain bytes: upstream's rule)
 	-- (each buffer read below is a cache miss on a map this size, which is most of a tile's cost:
 	-- the fallout flags are not read while the state has no fallout anywhere)
 	local st0 = self._state
@@ -896,12 +1044,29 @@ local function paint_queue(self: MapSurface, head: number, last: number)
 			local ns = if i < N - W then readi32(own, k + W4) else -1
 			local hl = o == hover
 			local border = nw ~= o or ne ~= o or nn ~= o or ns ~= o
+			if border and not coast_border and (nw == 0 or ne == 0 or nn == 0 or ns == 0) then
+				-- (no border along the coast: a neighbour of nobody's that is water is not another
+				-- owner; tile_pixel's rule. One more read, only beside nobody's tiles)
+				border = (nw ~= o and (nw ~= 0 or readu8(of, i - 1) >= 128))
+					or (ne ~= o and (ne ~= 0 or readu8(of, i + 1) >= 128))
+					or (nn ~= o and (nn ~= 0 or readu8(of, i - W) >= 128))
+					or (ns ~= o and (ns ~= 0 or readu8(of, i + W) >= 128))
+			end
 			if not border and hl then
 				-- the hovered owner's border is a tile thicker (the diagonals; never off the map here)
-				border = readi32(own, k - W4 - 4) ~= o
-					or readi32(own, k - W4 + 4) ~= o
-					or readi32(own, k + W4 - 4) ~= o
-					or readi32(own, k + W4 + 4) ~= o
+				if coast_border then
+					border = readi32(own, k - W4 - 4) ~= o
+						or readi32(own, k - W4 + 4) ~= o
+						or readi32(own, k + W4 - 4) ~= o
+						or readi32(own, k + W4 + 4) ~= o
+				else
+					local da, db = readi32(own, k - W4 - 4), readi32(own, k - W4 + 4)
+					local dc, dd = readi32(own, k + W4 - 4), readi32(own, k + W4 + 4)
+					border = (da ~= o and (da ~= 0 or readu8(of, i - W - 1) >= 128))
+						or (db ~= o and (db ~= 0 or readu8(of, i - W + 1) >= 128))
+						or (dc ~= o and (dc ~= 0 or readu8(of, i + W - 1) >= 128))
+						or (dd ~= o and (dd ~= 0 or readu8(of, i + W + 1) >= 128))
+				end
 			end
 			if border then
 				local pal = if hl then pal_border_hi else pal_border
@@ -932,10 +1097,11 @@ local function paint_queue(self: MapSurface, head: number, last: number)
 					local r = (t % 256) * g + (over % 256) * f
 					local gg = ((t // 256) % 256) * g + ((over // 256) % 256) * f
 					local b = ((t // 65536) % 256) * g + ((over // 65536) % 256) * f
+					-- (the terrain's alpha, as composite())
 					writeu32(
 						comp,
 						k,
-						math.floor(r + 0.5) + math.floor(gg + 0.5) * 256 + math.floor(b + 0.5) * 65536 + 4278190080
+						math.floor(r + 0.5) + math.floor(gg + 0.5) * 256 + math.floor(b + 0.5) * 65536 + (t - t % 16777216)
 					)
 				end
 			end

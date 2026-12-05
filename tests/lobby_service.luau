@@ -109,7 +109,8 @@ do
 	c2:post("/v1/x", {})
 	c2:post("/v1/x", {})
 	expect(hits[#hits] == "https://domain.test", "without a fallback it stays on its URL")
-	expect(LobbyHttp.BASE_URL == "https://rofront.snick.co", "the live URL is the domain, over HTTPS")
+	-- (this fork: upstream's lobby service is theirs; a live server never calls it and lobbies run on MemoryStore)
+	expect(LobbyHttp.BASE_URL == "" and LobbyHttp.FALLBACK_URL == "" and LobbyHttp.ENABLED == false, "this fork never calls upstream's lobby service")
 end
 
 local URL = process.env.RL_TEST_URL

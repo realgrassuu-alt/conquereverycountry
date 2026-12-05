@@ -1,20 +1,24 @@
 --!native
--- The glow of fresh fallout on the 2D map (2026-10-12, so irradiated land looks better and
--- glows: the fallout used to be a flat green, with no glow).
--- How it is made:
---   * heat: a tile that turns to fallout is at heat 1, which drains by HEAT_DECAY_PER_TICK / 255 a game
---     tick (gone in 25.5 s); a tile no longer fallout is at 0. Fallout already
---     on the map when the state is bound has none.
---   * the glow is worked out for one tile in every SCALE x SCALE block (its centre tile):
---     a "broil" of two value noises, contrast and intensity mixed from
---     cold to hot by the heat, a slower meta noise over it, all faded in by the heat; and, on some
---     blocks (a hash over the threshold), a dot of light flickering at a rate of its own
---     (the extract function). Kept in 0..1 (RGBA8).
+-- The glow over fallout on the 2D map. Ours since 2026-12-05 (agent U; the owner: "change how fallout
+-- zones look and play so its a lil different from roworld"): upstream's glow was a green "broil" that
+-- faded 25 s after a blast. Fallout now has stages (Core/SimFallout, replicated in the tile flags), and the
+-- glow follows them:
+--   * HOT (Defs.F_HOT): a burning glow, orange-yellow, a slow pulse out of step block to block, and many
+--     sparks flickering fast: clearly "do not go there". As long as the tile is hot.
+--   * ASH (fallout, not hot): when a block cools its embers die out: a dim deep-orange glow, patchy, and a
+--     few slow sparks, fading to nothing over EMBER_TICKS. Ash seen without cooling (a snapshot) has none.
+--   * HEAL (Defs.F_HEAL) or no fallout: no glow (Map/MapSurface paints the ground of every stage).
+-- How it is made (upstream's pipeline, kept for its cost):
+--   * the glow is worked out for one tile in every SCALE x SCALE block (its centre tile, whose flags say
+--     the block's stage): a "broil" of two value noises, contrast and intensity mixed from ember to flame
+--     by a heat (hot 1, embers EMBER_HEAT falling to 0), a slower meta noise over it; on some blocks (a
+--     hash over the threshold) a spark flickering at a rate of its own (the extract function). Kept in
+--     0..1 (RGBA8).
 --   * a 5-tap Gaussian blur across and down (BLUR), then laid over the map, linearly
 --     filtered, times COVERAGE: one EditableImage
 --     of the blocks (straight alpha) stretched over the map in one ImageLabel, under the overlays.
 -- Worked out on the CPU, so redrawn UPDATE_S apart, not every frame, its noise (the costly part)
--- for as many blocks as NOISE_BUDGET_S allows each time, round robin (the noise moves over seconds);
+-- for as many blocks as NOISE_BUDGET_S allows each time, round robin;
 -- not written on a frame the map surface wrote one of its images (MapSurface: Roblox shows one
 -- EditableImage update a frame), unless it has waited SKIP_MAX frames. (2026-10-26, phones' slow
 -- frames: its lists, noise and buffers are kept from one draw to the next, and the label is placed
@@ -37,36 +41,45 @@ local FalloutGlow = {}
 FalloutGlow.__index = FalloutGlow
 
 FalloutGlow.SCALE = 8 -- tiles a side of a glow block
--- the glow's look
+-- the glow's look (cold = dying embers, hot = burning)
 FalloutGlow.BROIL_SPEED_COLD = 0.0018
 FalloutGlow.BROIL_SPEED_HOT = 0.0
 FalloutGlow.NOISE_FREQ1 = 0.059
 FalloutGlow.NOISE_FREQ2 = 0.171
 FalloutGlow.CONTRAST_LO_COLD = 0.52
-FalloutGlow.CONTRAST_LO_HOT = 0.0
+FalloutGlow.CONTRAST_LO_HOT = 0.18
 FalloutGlow.CONTRAST_HI_COLD = 1.0
-FalloutGlow.CONTRAST_HI_HOT = 0.0
+FalloutGlow.CONTRAST_HI_HOT = 0.72
 FalloutGlow.META_FREQ = 0.02
 FalloutGlow.INTENSITY_COLD = 0.15
-FalloutGlow.INTENSITY_HOT = 1.8
+FalloutGlow.INTENSITY_HOT = 1.6
 FalloutGlow.META_INFLUENCE_COLD = 1.0
-FalloutGlow.META_INFLUENCE_HOT = 0.0
+FalloutGlow.META_INFLUENCE_HOT = 0.35
 FalloutGlow.OPACITY_FADE_END = 1.0
-FalloutGlow.BLOOM = { 0.054901960784313725, 0.8196078431372549, 0.0 }
+--- the glow's colour from dying ember (heat 0) to flame (heat 1)
+FalloutGlow.EMBER = { 0.78, 0.2, 0.03 }
+FalloutGlow.FLAME = { 1.0, 0.6, 0.1 }
 FalloutGlow.COVERAGE = 1.1
-FalloutGlow.HEAT_DECAY_PER_TICK = 1.0
-FalloutGlow.PARTICLE_DARK = { 0.05, 0.4, 0.05 }
-FalloutGlow.PARTICLE_BRIGHT = { 0.2, 1.0, 0.2 }
-FalloutGlow.PARTICLE_THRESHOLD_UNOWNED = 0.85
-FalloutGlow.PARTICLE_THRESHOLD_OWNED = 0.875
+--- hot: the pulse (rad a tick: about 2.5 s a beat) and how deep it dips
+FalloutGlow.PULSE_SPEED = 0.25
+FalloutGlow.PULSE_DEPTH = 0.32
+--- ash: the embers start at this heat when a block cools and die out over EMBER_TICKS
+FalloutGlow.EMBER_HEAT = 0.55
+FalloutGlow.EMBER_TICKS = 320
+--- sparks: dark to bright by the block's hash; more and faster on hot blocks
+FalloutGlow.PARTICLE_DARK = { 0.95, 0.38, 0.06 }
+FalloutGlow.PARTICLE_BRIGHT = { 1.0, 0.95, 0.62 }
+FalloutGlow.SPARK_THRESHOLD_HOT = 0.62
+FalloutGlow.SPARK_THRESHOLD_ASH = 0.86
 FalloutGlow.PARTICLE_FLICKER_SPEED = 0.2
-FalloutGlow.PARTICLE_STRENGTH = 1.0
-FalloutGlow.PARTICLE_FRESH_SCALE = 0.2
+FalloutGlow.SPARK_RATE_HOT = 2.2
+FalloutGlow.SPARK_STRENGTH_HOT = 1.0
+FalloutGlow.SPARK_STRENGTH_ASH = 0.55
 --- The blur's weights: the pixel, then 1 and 2 away
 FalloutGlow.BLUR = { 0.375, 0.25, 0.0625 }
 -- pacing
 FalloutGlow.UPDATE_S = 1 / 20
---- Phones (touch, no keyboard): the glow changes over seconds, only its dots flicker faster
+--- Phones (touch, no keyboard): the glow changes over seconds, only its sparks flicker faster
 FalloutGlow.UPDATE_S_MOBILE = 1 / 12
 --- The next draw waits at least DUTY times as long as this one took (a slow phone's glow takes at
 --- most 1 / DUTY of its time, not every frame)
@@ -80,6 +93,11 @@ FalloutGlow.WIN_MIN = 4
 FalloutGlow.Z = 1 -- in the overlay, under the rails
 
 local F_FALLOUT: number = Defs.F_FALLOUT
+local F_HOT: number = Defs.F_HOT or 2
+local F_HEAL: number = Defs.F_HEAL or 4
+local F_ALL: number = Defs.F_FALLOUT_ALL or 7
+--- a block's stage (`_kind`)
+local K_HOT, K_EMBER = 1, 2
 local band = bit32.band
 local readu8 = buffer.readu8
 local readi32 = buffer.readi32
@@ -123,6 +141,19 @@ function FalloutGlow.vnoise3(px: number, py: number, pz: number): number
 	return mix(mix(mix(n000, n100, fx), mix(n010, n110, fx), fy), mix(mix(n001, n101, fx), mix(n011, n111, fx), fy), fz)
 end
 
+--- A block's heat at render tick `rt`: hot 1; embers EMBER_HEAT falling to 0 over EMBER_TICKS from `t0`
+--- (nil: gone).
+function FalloutGlow.heat_of(kind: number, t0: number, rt: number): number?
+	if kind == K_HOT then
+		return 1
+	end
+	local e = 1 - (rt - t0) / FalloutGlow.EMBER_TICKS
+	if e <= 0 then
+		return nil
+	end
+	return FalloutGlow.EMBER_HEAT * math.min(e, 1)
+end
+
 function FalloutGlow.new(parent: Instance, view: any)
 	local self = setmetatable({}, FalloutGlow) :: any
 	local label = Instance.new("ImageLabel")
@@ -140,13 +171,17 @@ function FalloutGlow.new(parent: Instance, view: any)
 	self._state = nil :: any
 	self._img = nil :: EditableImage?
 	self._bw, self._bh = 0, 0
-	--- block -> the tick its heat was 1 (blocks with heat); block -> fallout last seen (sample tiles)
+	--- block -> the tick its stage began (blocks that glow) and its stage (K_HOT / K_EMBER);
+	--- block -> its centre tile's fallout bits last seen
 	self._hot = {} :: { [number]: number }
-	self._was = {} :: { [number]: boolean }
+	self._kind = {} :: { [number]: number }
+	self._was = {} :: { [number]: number }
 	--- block -> its noise (broil before contrast, meta) and when it was worked out
 	self._noise = {} :: { [number]: { number } }
+	--- the glowing blocks in a list (each once: `_listed`)
 	self._order = {} :: { number }
-	--- the hot blocks' next order (swapped with _order each draw)
+	self._listed = {} :: { [number]: boolean }
+	--- the glowing blocks' next order (swapped with _order each draw)
 	self._live = {} :: { number }
 	self._rr = 1
 	self._next = 0.0
@@ -162,10 +197,10 @@ function FalloutGlow.new(parent: Instance, view: any)
 	self._out_cells = -1
 	self._zero = nil :: buffer?
 	self._zero_cells = -1
-	--- block -> its dot's hashes (from where it is: worked out once)
+	--- block -> its spark's hashes (from where it is: worked out once)
 	self._h1 = {} :: { [number]: number }
 	self._h2 = {} :: { [number]: number }
-	--- the last draw's box: the hot blocks and the blur's 2 blocks either side (i1 < i0: none)
+	--- the last draw's box: the glowing blocks and the blur's 2 blocks either side (i1 < i0: none)
 	self._fb = { 0, 0, -1, -1 }
 	--- the blocks the view can reach (i0, j0, i1, j1; none until the first tick), and per row of a
 	--- draw's work box its first and last column with glow
@@ -192,11 +227,18 @@ function FalloutGlow.bind(self: any, state: any)
 	self:_reset()
 end
 
-function FalloutGlow.unbind(self: any)
-	self._state = nil
+function FalloutGlow._forget(self: any)
 	table.clear(self._hot)
+	table.clear(self._kind)
 	table.clear(self._was)
 	table.clear(self._noise)
+	table.clear(self._order)
+	table.clear(self._listed)
+end
+
+function FalloutGlow.unbind(self: any)
+	self._state = nil
+	self:_forget()
 	self:_show(false)
 end
 
@@ -209,15 +251,30 @@ function FalloutGlow.destroy(self: any)
 	self.label:Destroy()
 end
 
---- A state (re)loaded: what is fallout now has no heat.
+--- A state (re)loaded: what burns now glows, ash already there has no embers.
 function FalloutGlow.on_snapshot(self: any)
 	self:_reset()
 end
 
+--- Block `b` glows as `kind` from tick `t0`.
+function FalloutGlow._light(self: any, b: number, kind: number, t0: number)
+	if not self._listed[b] then
+		self._listed[b] = true
+		table.insert(self._order, b)
+	end
+	self._hot[b] = t0
+	self._kind[b] = kind
+	self._noise[b] = nil
+end
+
+function FalloutGlow._dark(self: any, b: number)
+	self._hot[b] = nil
+	self._kind[b] = nil
+	self._noise[b] = nil
+end
+
 function FalloutGlow._reset(self: any)
-	table.clear(self._hot)
-	table.clear(self._was)
-	table.clear(self._noise)
+	self:_forget()
 	table.clear(self._h1)
 	table.clear(self._h2)
 	-- (cleared, not forgotten: a match that ended glowing left its pixels for the next one's first
@@ -252,6 +309,7 @@ function FalloutGlow._reset(self: any)
 	end
 	local flags = st.flags
 	local half = S // 2
+	local tick = st.render_tick or st.tick or 0
 	for j = 0, bh - 1 do
 		local y = j * S + half
 		if y >= H then
@@ -262,14 +320,20 @@ function FalloutGlow._reset(self: any)
 			if x >= W then
 				break
 			end
-			if band(readu8(flags, y * W + x), F_FALLOUT) ~= 0 then
-				self._was[j * bw + i] = true
+			local f = band(readu8(flags, y * W + x), F_ALL)
+			if band(f, F_FALLOUT) ~= 0 then
+				local b = j * bw + i
+				self._was[b] = f
+				if band(f, F_HOT) ~= 0 then
+					self:_light(b, K_HOT, tick)
+				end
 			end
 		end
 	end
 end
 
---- GameState.flags_changed (tile * 256 + flags): a block's centre tile turned to fallout is hot.
+--- GameState.flags_changed (tile * 256 + flags): a block's centre tile gives the block's stage. Hot:
+--- burning; hot -> ash: its embers start dying out; healing or no fallout: dark.
 function FalloutGlow.on_flags_changed(self: any, changed: { number })
 	local st = self._state
 	if st == nil or st.map == nil or self._bw == 0 then
@@ -280,6 +344,8 @@ function FalloutGlow.on_flags_changed(self: any, changed: { number })
 	local half = S // 2
 	local bw, bh = self._bw, self._bh
 	local tick = st.render_tick or st.tick or 0
+	local was = self._was
+	local any = false
 	for _, v in changed do
 		local tile = v // 256
 		local x, y = tile % W, tile // W
@@ -291,25 +357,27 @@ function FalloutGlow.on_flags_changed(self: any, changed: { number })
 			continue
 		end
 		local b = j * bw + i
-		local now = band(v % 256, F_FALLOUT) ~= 0
-		local was = self._was[b] == true
-		if now and not was then
-			self._was[b] = true
-			if self._hot[b] == nil then
-				table.insert(self._order, b)
-			end
-			self._hot[b] = tick
-			self._noise[b] = nil
-		elseif was and not now then
-			self._was[b] = nil
-			self._hot[b] = nil
-			self._noise[b] = nil
+		local f = band(v % 256, F_ALL)
+		local prev = was[b] or 0
+		if f == prev then
+			continue
+		end
+		was[b] = if f ~= 0 then f else nil
+		any = true
+		if band(f, F_FALLOUT) == 0 or band(f, F_HEAL) ~= 0 then
+			self:_dark(b)
+		elseif band(f, F_HOT) ~= 0 then
+			self:_light(b, K_HOT, tick)
+		elseif band(prev, F_HOT) ~= 0 then
+			self:_light(b, K_EMBER, tick)
 		end
 	end
-	self._next = 0
+	if any then
+		self._next = 0
+	end
 end
 
---- A block's dot hashes from its centre (cx, cy): h1 its colour and rate, h2 whether it has one.
+--- A block's spark hashes from its centre (cx, cy): h1 its colour and rate, h2 whether it has one.
 local function hashes(cx: number, cy: number): (number, number)
 	-- (tile coordinates of the centre tile)
 	local tx, ty = cx - 0.5, cy - 0.5
@@ -317,32 +385,37 @@ local function hashes(cx: number, cy: number): (number, number)
 end
 
 --- The glow of a block at heat `heat`, tick `rt`: premultiplied rgba,
---- each in 0..1. `nz` = { broil noise, meta noise } (worked out when nil or stale), h1 / h2 its hashes.
-local function extract(heat: number, rt: number, nz: { number }, owned: boolean, h1: number, h2: number)
+--- each in 0..1. `nz` = { broil noise, meta noise } (worked out when nil or stale), h1 / h2 its hashes,
+--- `hot` a burning block (pulse, many fast sparks).
+local function extract(heat: number, rt: number, nz: { number }, owned: boolean, h1: number, h2: number, hot: boolean)
 	local G = FalloutGlow
 	local lo = mix(G.CONTRAST_LO_COLD, G.CONTRAST_LO_HOT, heat)
 	local hi = mix(G.CONTRAST_HI_COLD, G.CONTRAST_HI_HOT, heat)
 	local broil = smoothstep(lo, hi, nz[1])
 	local intensity = mix(G.INTENSITY_COLD, G.INTENSITY_HOT, heat)
 		* mix(1.0, nz[2], mix(G.META_INFLUENCE_COLD, G.META_INFLUENCE_HOT, heat))
+	if hot then
+		-- the slow pulse, out of step block to block
+		intensity *= 1 - G.PULSE_DEPTH * (0.5 + 0.5 * sin(rt * G.PULSE_SPEED + h1 * 6.2832))
+	end
 	local opacity = smoothstep(0.0, G.OPACITY_FADE_END, heat)
 	local s = broil * intensity * opacity
-	local col = G.BLOOM
-	local r, g, bb, a = col[1] * s, col[2] * s, col[3] * s, s
-	-- the particle dots
-	if h2 >(if owned then G.PARTICLE_THRESHOLD_OWNED else G.PARTICLE_THRESHOLD_UNOWNED) then
-		local rate = G.PARTICLE_FLICKER_SPEED * (0.4 + h1 * 1.2)
+	local c0, c1 = G.EMBER, G.FLAME
+	local r, g, bb, a = mix(c0[1], c1[1], heat) * s, mix(c0[2], c1[2], heat) * s, mix(c0[3], c1[3], heat) * s, s
+	-- the sparks (none on a block someone owns again)
+	if not owned and h2 > (if hot then G.SPARK_THRESHOLD_HOT else G.SPARK_THRESHOLD_ASH) then
+		local rate = G.PARTICLE_FLICKER_SPEED * (0.4 + h1 * 1.2) * (if hot then G.SPARK_RATE_HOT else 1.0)
 		local flick = math.max(0.0, sin(rt * rate + h1 * 12.0) * 0.8 + 0.2)
 		flick *= flick
-		flick *= mix(G.PARTICLE_FRESH_SCALE, 1.0, 1.0 - heat)
 		flick *= opacity
-		local k = flick * G.PARTICLE_STRENGTH
+		local k = flick * (if hot then G.SPARK_STRENGTH_HOT else G.SPARK_STRENGTH_ASH)
 		local d, br = G.PARTICLE_DARK, G.PARTICLE_BRIGHT
 		local pr, pg, pb = mix(d[1], br[1], h1) * k, mix(d[2], br[2], h1) * k, mix(d[3], br[3], h1) * k
 		r, g, bb, a = r + pr, g + pg, bb + pb, a + math.max(pr, pg, pb)
 	end
 	return math.min(r, 1), math.min(g, 1), math.min(bb, 1), math.min(a, 1)
 end
+FalloutGlow.extract = extract
 
 --- (written into the block's own table, `into`, when it has one)
 local function noise_of(cx: number, cy: number, heat: number, rt: number, into: { number }?): { number }
@@ -457,6 +530,23 @@ function FalloutGlow._clear_box(self: any)
 	self._box = nil
 end
 
+--- Stats for dev / perf checks: glowing blocks, hot ones, the last draw's box (blocks).
+function FalloutGlow.stats(self: any): { [string]: number }
+	local n, hot = 0, 0
+	for b in self._hot do
+		n += 1
+		if self._kind[b] == K_HOT then
+			hot += 1
+		end
+	end
+	local box = self._box
+	return {
+		blocks = n,
+		hot = hot,
+		box = if box ~= nil then (box[3] - box[1] + 1) * (box[4] - box[2] + 1) else 0,
+	}
+end
+
 function FalloutGlow._draw(self: any, st: any, W: number)
 	local G = FalloutGlow
 	local S = G.SCALE
@@ -464,9 +554,9 @@ function FalloutGlow._draw(self: any, st: any, W: number)
 	local bw, bh = self._bw, self._bh
 	local rt = st.render_tick or st.tick or 0
 	local own = st.owner
-	local decay = G.HEAT_DECAY_PER_TICK / 255
-	local hot, noise = self._hot, self._noise
-	-- the hot blocks (the cold ones go) and their box (into the other list, swapped with this one)
+	local hot, kinds, noise, listed = self._hot, self._kind, self._noise, self._listed
+	local heat_of = G.heat_of
+	-- the glowing blocks (the dark ones go) and their box (into the other list, swapped with this one)
 	local order = self._order
 	local live = self._live
 	table.clear(live)
@@ -474,13 +564,12 @@ function FalloutGlow._draw(self: any, st: any, W: number)
 	local i0, j0, i1, j1 = math.huge, math.huge, -1, -1
 	for _, b in order do
 		local t0 = hot[b]
-		if t0 == nil then
-			continue
-		end
-		local heat = 1 - (rt - t0) * decay
-		if heat <= 0 then
+		local heat = if t0 ~= nil then heat_of(kinds[b], t0, rt) else nil
+		if heat == nil then
 			hot[b] = nil
+			kinds[b] = nil
 			noise[b] = nil
+			listed[b] = nil
 			continue
 		end
 		n += 1
@@ -532,7 +621,7 @@ function FalloutGlow._draw(self: any, st: any, W: number)
 		else
 			missing -= 1
 		end
-		local heat = 1 - (rt - hot[b]) * decay
+		local heat = heat_of(kinds[b], hot[b], rt) or 0
 		local cx, cy = (b % bw) * S + half + 0.5, (b // bw) * S + half + 0.5
 		noise[b] = noise_of(cx, cy, heat, rt, nz)
 		self._rr = (rr + k) % n + 1
@@ -584,7 +673,8 @@ function FalloutGlow._draw(self: any, st: any, W: number)
 		if i < ki0 or i > ki1 or j < kj0 or j > kj1 then
 			continue
 		end
-		local heat = 1 - (rt - hot[b]) * decay
+		local kind = kinds[b]
+		local heat = heat_of(kind, hot[b], rt) or 0
 		local tile = (j * S + S // 2) * W + i * S + S // 2
 		local owned = own ~= nil and readi32(own, tile * 4) > 0
 		local h1, h2 = h1s[b], h2s[b]
@@ -592,7 +682,7 @@ function FalloutGlow._draw(self: any, st: any, W: number)
 			h1, h2 = hashes(i * S + half + 0.5, j * S + half + 0.5)
 			h1s[b], h2s[b] = h1, h2
 		end
-		local r, g, bb, a = extract(heat, rt, noise[b], owned, h1, h2)
+		local r, g, bb, a = extract(heat, rt, noise[b], owned, h1, h2, kind == K_HOT)
 		local x, y = i - ki0, j - kj0 + 1
 		local o = ((y - 1) * kw + x) * 16
 		writef32(grid, o, r)

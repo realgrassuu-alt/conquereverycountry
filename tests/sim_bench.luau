@@ -101,17 +101,29 @@ local _milestones: { [string]: number } = {}
 local _max_wars_on_human = 0
 local _human_dead_logged = false
 local _sk: { [number]: number } = {}
-local _s_built_ai = { [0] = 0, 0, 0, 0, 0, 0 }
-local _s_built_h = { [0] = 0, 0, 0, 0, 0, 0 }
-local _s_capt = { [0] = 0, 0, 0, 0, 0, 0 }
-local _s_del = { [0] = 0, 0, 0, 0, 0, 0 }
+-- per structure kind, 0-based, every kind (ours, 2026-12-03: the AI builds Barracks and Banks too)
+local function kinds0(): { [number]: number }
+	local t = {}
+	for k = 0, Defs.STRUCT_KIND_COUNT - 1 do
+		t[k] = 0
+	end
+	return t
+end
+local _s_built_ai = kinds0()
+local _s_built_h = kinds0()
+local _s_capt = kinds0()
+local _s_del = kinds0()
 
 local function clock_ms(): number
 	return os.clock() * 1000
 end
 
 local function arr6(a: { [number]: number }): string
-	return fmt("[%d, %d, %d, %d, %d, %d]", a[0], a[1], a[2], a[3], a[4], a[5])
+	local parts = {}
+	for k = 0, Defs.STRUCT_KIND_COUNT - 1 do
+		table.insert(parts, tostring(a[k] or 0))
+	end
+	return "[" .. table.concat(parts, ", ") .. "]"
 end
 
 local function count_keys(t: { [any]: any }): number
@@ -847,8 +859,8 @@ local function _report_minute(
 		end
 		return a < b
 	end)
-	local sc = { [0] = 0, 0, 0, 0, 0, 0 }
-	local sc_ai = { [0] = 0, 0, 0, 0, 0, 0 }
+	local sc = kinds0()
+	local sc_ai = kinds0()
 	local ns = 0
 	for _, s in sim.structs do
 		if s.dead then
@@ -903,13 +915,15 @@ local function _report_minute(
 	end
 	print(
 		fmt(
-			"  structs: city %d port %d factory %d defense %d sam %d silo %d | roads %d | units: transport %d trade %d warship %d truck %d | nukes launched %d (in flight %d)",
+			"  structs: city %d port %d factory %d defense %d sam %d silo %d barracks %d bank %d | roads %d | units: transport %d trade %d warship %d truck %d | nukes launched %d (in flight %d)",
 			sc[0],
 			sc[1],
 			sc[2],
 			sc[3],
 			sc[4],
 			sc[5],
+			sc[Defs.S_BARRACKS],
+			sc[Defs.S_BANK],
 			sim:road_total(),
 			uc[0],
 			uc[1],
@@ -920,26 +934,28 @@ local function _report_minute(
 		)
 	)
 	local ai_total = 0
-	for k = 0, 5 do
+	for k = 0, Defs.STRUCT_KIND_COUNT - 1 do
 		ai_total += sc_ai[k]
 	end
 	print(fmt("  colour re-tints so far: %d", sim.ai.retints))
 	print(
 		fmt(
-			"  AI structs: city %d port %d factory %d defense %d sam %d silo %d = %d (all owners %d)",
+			"  AI structs: city %d port %d factory %d defense %d sam %d silo %d barracks %d bank %d = %d (all owners %d)",
 			sc_ai[0],
 			sc_ai[1],
 			sc_ai[2],
 			sc_ai[3],
 			sc_ai[4],
 			sc_ai[5],
+			sc_ai[Defs.S_BARRACKS],
+			sc_ai[Defs.S_BANK],
 			ai_total,
 			ns
 		)
 	)
 	print(
 		fmt(
-			"  lifecycle (city/port/factory/defense/sam/silo): built AI %s human %s captured %s destroyed %s",
+			"  lifecycle (by kind, Defs order): built AI %s human %s captured %s destroyed %s",
 			arr6(_s_built_ai),
 			arr6(_s_built_h),
 			arr6(_s_capt),

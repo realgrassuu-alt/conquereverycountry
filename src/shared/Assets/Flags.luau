@@ -3,11 +3,11 @@
 -- in its atlas (ImageRectOffset = x, y; ImageRectSize = w, h).
 return {
 	atlases = {
-		"rbxassetid://101718411726302",
-		"rbxassetid://76632574394429",
-		"rbxassetid://95755549075166",
-		"rbxassetid://110981582473406",
-		"rbxassetid://134819793943381",
+		"rbxassetid://129311085830008",
+		"rbxassetid://97222018214560",
+		"rbxassetid://133454370419524",
+		"rbxassetid://140316452090484",
+		"rbxassetid://123936079288382",
 	},
 	flags = {
 		{ code = "ac", name = "Ascension Island", atlas = 1, x = 2, y = 11, w = 116, h = 58 },

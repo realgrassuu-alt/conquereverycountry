@@ -30,11 +30,12 @@ local GOLD_LIGHT = Color3.fromRGB(255, 238, 178)
 local GOLD_DARK = Color3.fromRGB(176, 120, 22)
 local INK = Color3.fromRGB(46, 28, 2)
 local WHITE = Color3.new(1, 1, 1)
-local FONT_H = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Heavy)
-local FONT_B = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Bold)
+local FONT_H = UITheme.display(900)
+local FONT_B = UITheme.display(700)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -190,7 +191,7 @@ function GeneralButton._build(self)
 	}, card)
 	-- the words
 	text(card, {
-		Text = "ROWORLD",
+		Text = "World",
 		FontFace = FONT_B,
 		TextSize = 11,
 		TextColor3 = GOLD_LIGHT,
@@ -200,7 +201,7 @@ function GeneralButton._build(self)
 		ZIndex = 6,
 	})
 	local title = text(card, {
-		Text = "GENERAL",
+		Text = "General",
 		TextSize = 25,
 		Position = UDim2.fromOffset(83, 21),
 		Size = UDim2.fromOffset(140, 28),
@@ -247,7 +248,7 @@ function GeneralButton._build(self)
 	)
 	self._tab = tab
 	self._tab_text = text(tab, {
-		Text = "MONTHLY",
+		Text = "Monthly",
 		TextSize = 11,
 		TextColor3 = INK,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -310,13 +311,14 @@ function GeneralButton.refresh(self)
 		return
 	end
 	self._on = on
-	self._tab_text.Text = if on then "ACTIVE" else "MONTHLY"
+	self._tab_text.Text = if on then "Active" else "Monthly"
 	self._perk.Text = if on then "Your perks are on" else GeneralButton.lines()[self._line]
 	self._perk.TextTransparency = 0
 end
 
 function GeneralButton._process(self, dt: number)
-	if not self.visible then
+	-- (this fork, perf) nothing while the title it sits on is hidden (a match)
+	if not self:is_visible_in_tree() then
 		return
 	end
 	self._t += dt

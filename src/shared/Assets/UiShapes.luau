@@ -11,11 +11,11 @@ return {
 		touch_hov = { ri = 50, ro = 134 },
 	},
 	pages = {
-		[0] = "rbxassetid://111990060445592",
-		[1] = "rbxassetid://133003533363665",
-		[2] = "rbxassetid://125940390855745",
-		[3] = "rbxassetid://80740225635771",
-		[4] = "rbxassetid://120797065152209",
+		[0] = "rbxassetid://116094831284057",
+		[1] = "rbxassetid://104968521067005",
+		[2] = "rbxassetid://129954229049313",
+		[3] = "rbxassetid://118523433831007",
+		[4] = "rbxassetid://104036297523034",
 	},
 	segments = {
 		desk_2_fill = { page = 0, x = 0, y = 0, w = 472, h = 239, cx = 236, cy = 236 },
@@ -76,9 +76,9 @@ return {
 		touch_hov_8_line = { page = 4, x = 710, y = 196, w = 204, h = 183, cx = 102, cy = 272 },
 	},
 	-- disc_glow: a round panel's soft shadow; the disc (radius 26) spans 26/36 of the image radius
-	title_vignette = "rbxassetid://119544374303137",
-	title_glow = "rbxassetid://104131590526993",
-	over_dim = "rbxassetid://74795880698291",
-	arrow_head = "rbxassetid://88637094070654",
-	disc_glow = "rbxassetid://127006968676737",
+	title_vignette = "rbxassetid://114094568897378",
+	title_glow = "rbxassetid://115479175959408",
+	over_dim = "rbxassetid://135630025920878",
+	arrow_head = "rbxassetid://128885194397786",
+	disc_glow = "rbxassetid://105343065486310",
 }

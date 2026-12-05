@@ -32,10 +32,11 @@ ShopButton.TURN_S = 2.6
 local WHITE = Color3.new(1, 1, 1)
 local PUMPKIN = Color3.fromRGB(255, 160, 60)
 local LILAC = Color3.fromRGB(214, 196, 255)
-local FONT_H = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Heavy)
+local FONT_H = UITheme.display(900)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -117,14 +118,14 @@ function ShopButton._build(self)
 	new("UIStroke", { Color = WHITE, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, self._flag)
 	self._flag_scale = new("UIScale", {}, self._flag)
 	text(card, {
-		Text = "FLAG SHOP",
+		Text = "Flag shop",
 		TextSize = 17,
 		Position = UDim2.fromOffset(84, 8),
 		Size = UDim2.fromOffset(144, 20),
 		ZIndex = 5,
 	})
 	self._what = text(card, {
-		Text = "NEW FLAGS DAILY",
+		Text = "New flags daily",
 		TextSize = 12,
 		TextColor3 = LILAC,
 		Position = UDim2.fromOffset(84, 30),
@@ -132,7 +133,8 @@ function ShopButton._build(self)
 		ZIndex = 5,
 	})
 	self._clock = text(card, {
-		Text = "NEW IN 0:00:00",
+		AutoLocalize = false, -- (this fork, perf) a clock: a new text every second
+		Text = "New in 0:00:00",
 		TextSize = 12,
 		TextColor3 = Color3.fromRGB(236, 230, 255),
 		Position = UDim2.fromOffset(84, 48),
@@ -152,7 +154,7 @@ function ShopButton._build(self)
 	new("UICorner", { CornerRadius = UDim.new(0, 8) }, sticker)
 	new("UIStroke", { Color = WHITE, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, sticker)
 	text(sticker, {
-		Text = "NEW",
+		Text = "New",
 		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Size = UDim2.fromScale(1, 1),
@@ -226,7 +228,7 @@ function ShopButton.refresh(self)
 		table.insert(keys, k)
 	end
 	self._keys = keys
-	self._what.Text = if #c.sets > 0 then string.upper(c.sets[1].name) .. " FLAGS" else "NEW FLAGS DAILY"
+	self._what.Text = if #c.sets > 0 then UITheme.sentence(c.sets[1].name) .. " flags" else "New flags daily"
 	self._what.TextColor3 = if #c.sets > 0 then PUMPKIN else LILAC
 	self._sticker.Visible = self.ctx:setting("shop_seen_day", -1) ~= c.day
 	self:_show_flag()
@@ -249,11 +251,21 @@ function ShopButton._process(self, dt: number)
 	if not self.visible then
 		return
 	end
+	-- (this fork, perf) this button lives hidden in the title (the hub's Flags tile reads its
+	-- picture and sticker): nothing to do while the title itself is hidden (a match)
+	local host = self.host
+	if host ~= nil and not host.visible then
+		return
+	end
 	local t = FlagShop.now()
 	if Shop.day(t) ~= self._day then
 		self:refresh()
 	end
-	self._clock.Text = "NEW IN " .. FlagShop.clock(Shop.next_in(t))
+	local clock = "New in " .. FlagShop.clock(Shop.next_in(t))
+	if clock ~= self._clock_text then
+		self._clock_text = clock
+		self._clock.Text = clock
+	end
 	self._turn_t += dt
 	if self._turn_t >= ShopButton.TURN_S and #self._keys > 1 then
 		self._turn_t = 0

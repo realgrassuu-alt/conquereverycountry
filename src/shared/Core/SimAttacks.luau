@@ -44,6 +44,8 @@ local Coop = require("../Net/Coop")
 
 local MAXO = Defs.MAX_OWNERS
 local F_FALLOUT = Defs.F_FALLOUT
+local F_HOT = Defs.F_HOT
+local band = bit32.band
 local RING = 256
 local RING_MASK = 255
 local PRIORITY_BASE = Rules.PRIORITY_BASE
@@ -322,35 +324,37 @@ local function _pop(self: any, a: any): number
 	return t
 end
 
---- Queues every target-owned land 4-neighbour of `t`.
+--- Queues every target-owned land 4-neighbour of `t` (ours, 2026-12-05: an expansion never queues
+--- hot fallout, Defs.F_HOT; SimFallout).
 local function _add_neighbors(self: any, a: any, t: number)
 	local owner = self.owner
 	local land = self.land
 	local tg = a.target
+	local hot = if tg == 0 then self.flags else nil
 	local W = self.W
 	local x = t % W
 	local n
 	if t >= W then
 		n = t - W
-		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 then
+		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 and (hot == nil or band(readu8(hot, n), F_HOT) == 0) then
 			_push(self, a, n)
 		end
 	end
 	if t < self.N - W then
 		n = t + W
-		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 then
+		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 and (hot == nil or band(readu8(hot, n), F_HOT) == 0) then
 			_push(self, a, n)
 		end
 	end
 	if x > 0 then
 		n = t - 1
-		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 then
+		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 and (hot == nil or band(readu8(hot, n), F_HOT) == 0) then
 			_push(self, a, n)
 		end
 	end
 	if x < W - 1 then
 		n = t + 1
-		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 then
+		if readi32(owner, n * 4) == tg and readu8(land, n) == 1 and (hot == nil or band(readu8(hot, n), F_HOT) == 0) then
 			_push(self, a, n)
 		end
 	end
@@ -798,8 +802,15 @@ function SimAttacks.install(C: any)
 		local border1 = math.max(border_of, 1.0)
 		local dbg_flow = self.dbg_flow
 		local cap = R.MAX_TILES_PER_TICK
+		-- (ours, round 5: war cards: the attacker's attack and speed, the defender's defense; 1 without)
+		local c_atk, c_def, c_spd = 1.0, 1.0, 1.0
+		if self.cards_on then
+			c_atk, c_def, c_spd = self:card_combat(at, tg)
+		end
 		local budget = 1.0
 		local taken = 0
+		-- (agent N, round 5: Commandos lead this attack for a while, SimArsenal)
+		local elite = a.elite_until ~= nil and a.elite_until > tick
 		while budget > 0.0 do
 			if a.troops < 1.0 then
 				-- An attack that runs out of troops simply ends.
@@ -808,7 +819,14 @@ function SimAttacks.install(C: any)
 				return
 			end
 			local t = a.head
-			if t >= 0 and (readi32(owner, t * 4) ~= tg or not touches(self, t, at)) then
+			if
+				t >= 0
+				and (
+					readi32(owner, t * 4) ~= tg
+					or not touches(self, t, at)
+					or (neutral and band(readu8(flags, t), F_HOT) ~= 0) -- (ours: hot fallout is skipped)
+				)
+			then
 				a.head = -1
 				a.chew = 0.0
 				t = -1
@@ -826,6 +844,10 @@ function SimAttacks.install(C: any)
 				if readi32(owner, t * 4) ~= tg or readu8(land, t) == 0 or not touches(self, t, at) then
 					continue
 				end
+				-- (ours, 2026-12-05: fallout that turned hot after it was queued is skipped, SimFallout)
+				if neutral and band(readu8(flags, t), F_HOT) ~= 0 then
+					continue
+				end
 				-- _add_neighbors(tile) runs before the tile changes hands.
 				_add_neighbors(self, a, t)
 				a.head = t
@@ -838,6 +860,11 @@ function SimAttacks.install(C: any)
 			if not neutral and readu8(def_cover, t) > 0 and self:_defense_post_covers(t, tg) then
 				mag *= Rules.DEFENSE_POST_MAG
 				tc *= Rules.DEFENSE_POST_COST
+				-- (agent N, round 5: a Fortress, SimArsenal)
+				if self.fortress_count > 0 and self:_fortress_covers(t, tg) then
+					mag *= Rules.FORTRESS_MAG_EXTRA
+					tc *= Rules.FORTRESS_COST_EXTRA
+				end
 			end
 			if bit32.band(readu8(flags, t), F_FALLOUT) ~= 0 then
 				mag *= fo_mod
@@ -859,18 +886,30 @@ function SimAttacks.install(C: any)
 				local dtroops = o_troops[tg]
 				dloss = dtroops / math.max(o_tiles[tg] * K_AREA, 1.0)
 				local ratio = dtroops / a.troops
+				if elite then
+					ratio /= Rules.COMMANDO_POWER
+				end
 				local cl = if ratio < 0.6 then 0.6 elseif ratio > 2.0 then 2.0 else ratio
 				loss = mag * mag_k * trait_l * cl * (bonus_l + Rules.ATTACKER_LOSS_PER_DENSITY * dloss)
+				if elite then
+					loss /= Rules.COMMANDO_POWER
+				end
 				local c1 = if ratio < 0.82 then 0.82 elseif ratio > 7.5 then 7.5 else ratio
 				local r20 = ratio / 20.0
 				local c2 = if r20 < 1.0 then 1.0 elseif r20 > 50.0 then 50.0 else r20
 				tf = c1 * c2 * tc * bonus_s * trait_s
+				if c_def ~= 1.0 then
+					loss *= c_def
+				end
+			end
+			if c_spd ~= 1.0 then
+				tf /= c_spd
 			end
 			if tf < 1e-6 then
 				tf = 1e-6
 			end
 			-- The defender's per-tile loss is floored (whole troops).
-			local dfloor = math.floor(dloss)
+			local dfloor = if c_atk ~= 1.0 then math.floor(dloss * c_atk) else math.floor(dloss)
 			local need = K_AREA - a.chew
 			-- Full-size tiles this tick can still take: the loop runs while budget > 0 (at least one), and
 			-- while troops last (the tile that drops them below 1 still falls).
@@ -891,6 +930,11 @@ function SimAttacks.install(C: any)
 				conquer(self, t, at, a)
 				a.last_tile = t
 				taken += 1
+				if taken % 128 == 0 then
+					-- (round 6 perf: an attack takes up to MAX_TILES_PER_TICK tiles a tick; a land grab's ran
+					-- 3 ms in one piece. A local match's step may stop here; a no-op on the server / in tests)
+					Coop.check()
+				end
 				if
 					not neutral
 					and o_tiles[tg] * K_AREA < Rules.ANNEX_BELOW_FULL_TILES

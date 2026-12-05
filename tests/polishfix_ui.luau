@@ -18,7 +18,9 @@ local function near(a: number, b: number, eps: number?): boolean
 	return math.abs(a - b) <= (eps or 1e-6)
 end
 
--- 1. Rubik pair kerning (tools/uikit/make_kern.py): letter-spaced text is shaped like HarfBuzz did it
+-- 1. Rubik pair kerning (tools/uikit/make_kern.py): letter-spaced text is shaped like HarfBuzz did it.
+-- (this fork draws in Nunito / Fredoka One without a pair table; Rubik stays as the "rubik" face, so the
+-- pens below ask for it by name)
 check(T.kern(string.byte("L"), string.byte("T"), 800) == -102, "kern L|T at 800 = -102 em/1000")
 check(T.kern(string.byte("A"), string.byte("Y"), 800) < -50, "kern A|Y at 800 is strongly negative")
 check(T.kern(string.byte("l"), string.byte("a"), 600) == 0, "no kern l|a (the Relaxed gap was pixel snapping)")
@@ -27,13 +29,13 @@ check(T.kern(0x2022, string.byte("T"), 800) == 0, "non-ASCII pairs: no kerning")
 do
 	local ts = 100
 	local em = ts / T.LINE_EM
-	local xs, total = T.glyph_positions("LT", ts, 800)
-	local adv_l = T.char_adv_px("L", ts, 800, false)
-	local adv_t = T.char_adv_px("T", ts, 800, false)
+	local xs, total = T.glyph_positions("LT", ts, 800, "rubik")
+	local adv_l = T.char_adv_px("L", ts, 800, false, "rubik")
+	local adv_t = T.char_adv_px("T", ts, 800, false, "rubik")
 	check(near(xs[1], 0), "pen of L at 0")
 	check(near(xs[2], adv_l - 0.102 * em, 1e-4), "pen of T pulled in by the L|T pair")
 	check(near(total, adv_l + adv_t - 0.102 * em, 1e-4), "total advance includes the kerning")
-	local xs2 = T.glyph_positions("Relaxed", 18, 600)
+	local xs2 = T.glyph_positions("Relaxed", 18, 600, "rubik")
 	local mono = true
 	for i = 2, #xs2 do
 		mono = mono and xs2[i] > xs2[i - 1]
@@ -43,15 +45,15 @@ do
 end
 do
 	-- letter-spaced measure = advances + kerning + spacing after every glyph (what the renderer draws)
-	local w_kern = T.measure_text("MULTIPLAYER", 15, 800, 2)
+	local w_kern = T.measure_text("MULTIPLAYER", 15, 800, 2, false, "rubik")
 	local em15 = 15 / 1000
 	local adv = 0
 	for _, cp in utf8.codes("MULTIPLAYER") do
-		adv += T.char_adv_px(utf8.char(cp), 100, 800, false) * T.LINE_EM / 100 * 1000
+		adv += T.char_adv_px(utf8.char(cp), 100, 800, false, "rubik") * T.LINE_EM / 100 * 1000
 	end
 	local plain = adv * em15 + 2 * 11
 	check(w_kern < plain, string.format("MULTIPLAYER measures %d < %.2f without kerning", w_kern, plain))
-	check(T.text_width("TROOPS", 11, 700) == 45, "tabular templates keep their widths (no kerning)")
+	check(T.text_width("TROOPS", 11, 700, nil, "rubik") == 45, "tabular templates keep their widths (no kerning)")
 end
 
 -- 2. MIRV copy: the cap, not a promise (review R2-7)

@@ -157,11 +157,17 @@ function SimWarships.install(C)
 			Rules.WARSHIP_KIND_NAME,
 			math.min(self.o_warships[id], self.o_built[id * STRUCT_KINDS + Rules.BUILT_WARSHIP])
 		)
+		if self.cards_on then
+			cost = self:card_price(id, Rules.WARSHIP_KIND_NAME, cost) -- (ours, round 5: war cards)
+		end
 		if self.o_gold[id] < cost then
 			self:msg(id, Defs.MSG_INFO, "Not enough gold for a Warship")
 			return false
 		end
 		self.o_gold[id] -= cost
+		if self.cards_on then
+			self:card_paid(id, Rules.WARSHIP_KIND_NAME)
+		end
 		local nav = self.nav
 		local tick = self.tick
 		local u = Unit.new()

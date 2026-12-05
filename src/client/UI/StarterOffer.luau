@@ -8,8 +8,8 @@
 --
 -- It opens by itself on the title once nothing else is going on (UIRoot._starter_auto): the first time
 -- (the server's clock starts then: Session.starter_seen) and once a session after that while the
--- offer runs; the title's starter button (StarterButton) opens it any time. NOT NOW or a press outside
--- the window closes it. BUY NOW opens Roblox's prompt; the server's receipt unlocks the items (server/Purchases),
+-- offer runs; the title's starter button (StarterButton) opens it any time. NOT NOW closes it (this fork:
+-- a press outside the window does nothing). BUY NOW opens Roblox's prompt; the server's receipt unlocks the items (server/Purchases),
 -- the inventory says so and the window closes with the unlock sound.
 --
 -- Built at DESIGN logical px and scaled to fit (a UIScale), the same layout on phones and desktop.
@@ -52,12 +52,13 @@ local WHITE = Color3.new(1, 1, 1)
 local MUTED = Color3.fromRGB(168, 182, 214)
 local NIGHT = Color3.fromRGB(8, 12, 26)
 local ROBUX = "rbxasset://textures/ui/common/robux@3x.png"
-local FONT_H = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Heavy)
-local FONT_B = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Bold)
-local FONT_M = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Medium)
+local FONT_H = UITheme.display(900)
+local FONT_B = UITheme.display(700)
+local FONT_M = UITheme.font(500)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -155,9 +156,9 @@ function StarterOffer._build(self)
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 60,
 	}, root)
-	dim.Activated:Connect(function()
-		self:close()
-	end)
+	-- (this fork) a press on the dim does nothing: the offer closes by NOT NOW or its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim is still a button, so nothing under the window gets the press.
 	self._dim = dim
 	local D = StarterOffer.DESIGN
 	local win = new("Frame", {
@@ -202,7 +203,7 @@ function StarterOffer._build(self)
 	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, tag)
 	self._tag = tag
 	self._tag_text = text(tag, {
-		Text = "LIMITED-TIME OFFER",
+		Text = "Limited-time offer",
 		FontFace = FONT_H,
 		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -210,7 +211,7 @@ function StarterOffer._build(self)
 		ZIndex = 64,
 	})
 	local title = text(win, {
-		Text = "STARTER PACK",
+		Text = "Starter pack",
 		FontFace = FONT_H,
 		TextSize = 40,
 		Position = UDim2.fromOffset(22, 44),
@@ -258,7 +259,7 @@ function StarterOffer._build(self)
 		ZIndex = 71,
 	})
 	text(sticker, {
-		Text = "OFF",
+		Text = "off",
 		FontFace = FONT_H,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -347,7 +348,7 @@ function StarterOffer._build(self)
 	new("UIStroke", { Color = Color3.fromRGB(60, 30, 0), Thickness = 2, Transparency = 0.3 }, self._price)
 	-- the clock
 	text(win, {
-		Text = "ENDS  IN",
+		Text = "Ends in",
 		FontFace = FONT_H,
 		TextSize = 13,
 		TextColor3 = Color3.fromRGB(255, 120, 110),
@@ -391,7 +392,7 @@ function StarterOffer._build(self)
 	new("UIStroke", { Color = INK, Thickness = 2, Transparency = 0.2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, buy)
 	self._buy_scale = new("UIScale", {}, buy)
 	self._buy_text = text(buy, {
-		Text = "BUY NOW",
+		Text = "Buy now",
 		FontFace = FONT_H,
 		TextSize = 24,
 		TextColor3 = INK,
@@ -428,7 +429,7 @@ function StarterOffer._build(self)
 	-- NOT NOW
 	local later = new("TextButton", {
 		Name = "Later",
-		Text = "NOT NOW",
+		Text = "Not now",
 		FontFace = FONT_B,
 		TextSize = 14,
 		TextColor3 = MUTED,
@@ -538,7 +539,7 @@ function StarterOffer._tile(_self, win: Instance, it: any, x: number, y: number)
 	}, tile)
 	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, owned)
 	text(owned, {
-		Text = "OWNED",
+		Text = "Owned",
 		FontFace = FONT_H,
 		TextSize = 11,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -630,7 +631,7 @@ function StarterOffer.refresh(self)
 		end
 	end
 	local p = self._pending
-	self._buy_text.Text = if p == nil then "BUY NOW" elseif p.phase == "granting" then "UNLOCKING…" else "…"
+	self._buy_text.Text = if p == nil then "Buy now" elseif p.phase == "granting" then "Unlocking..." else "..."
 	self:_tick_clock()
 end
 

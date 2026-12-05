@@ -38,6 +38,10 @@ local Stars: any = if Shared then require(Shared.Data.Stars) else require("../sh
 local Arsenal: any = if Shared then require(Shared.Data.Arsenal) else require("../shared/Data/Arsenal")
 
 local Session = {}
+
+-- MicroProfiler labels ("CEC ..." scopes; free unless the profiler is open). Lune has none.
+local profilebegin: (string) -> () = (debug :: any).profilebegin or function(_: string) end
+local profileend: () -> () = (debug :: any).profileend or function() end
 Session.__index = Session
 
 Session.MODE_TITLE = 0
@@ -250,6 +254,17 @@ function Session.new(env: { [string]: any }?)
 	self.inventory_changed = Signal.new() -- (inventory)
 	--- ({ lines = { { key, amount } }, total, balance, mode }) Stars paid for a match (server/Rewards)
 	self.stars_awarded = Signal.new()
+	--- (this fork) (payload) OP.PROGRESS: the player's Passport stamps and story mission stars (UI/ProgressStore)
+	self.progress = Signal.new()
+	--- (this fork) a story mission sets this while its match runs: fn(left: boolean) -> table? is added to the
+	--- solo result as `campaign` (Data/Campaign.sanitize reads it on the server)
+	self.solo_extra = nil :: any
+	--- (this fork: campaign) the owner ids of the solo match's rival commanders (start_solo's
+	--- `opts.rivals`), in the order they were asked for; empty when it has none
+	self.rivals = {} :: { number }
+	--- (round 5: missions) the Arsenal keys a story mission lends to its solo match only (start_solo's
+	--- `opts.lend`): { [key] = true }, nil for every other match
+	self.solo_lend = nil :: { [string]: boolean }?
 	--- the last payout of the match on screen (nil until one arrives; cleared when a match starts)
 	self.last_award = nil :: any
 	--- (key, ok, reason?) the answer to buy_unlock
@@ -375,7 +390,9 @@ function Session.bind(self: any)
 	local FrameClock = require((script :: any).Parent:WaitForChild("Map"):WaitForChild("FrameClock")) :: any
 	RunService:BindToRenderStep("AirfrontSession", Enum.RenderPriority.First.Value, function(dt: number)
 		local t0 = os.clock()
+		profilebegin("CEC session")
 		self:process(FrameClock.dt(dt))
+		profileend()
 		self.perf.process_s += os.clock() - t0
 	end)
 end
@@ -424,6 +441,17 @@ function Session.start_solo(self: any, p_difficulty: number, map_id: string?, op
 	self:_leave_multiplayer_if_needed()
 	self.difficulty = math.clamp(math.floor(tonumber(p_difficulty) or 1), 0, 2)
 	self.map_id = if type(map_id) == "string" and map_id ~= "" then map_id else nil
+	-- (round 5: missions) the units a story mission lends to this match (every other start clears them)
+	local lend = nil
+	if type(opts) == "table" and type(opts.lend) == "table" then
+		lend = {}
+		for _, key in opts.lend do
+			if type(key) == "string" and Arsenal.item(key) ~= nil then
+				lend[key] = true
+			end
+		end
+	end
+	self.solo_lend = lend
 	local tribes = if type(opts) == "table" and type(opts.tribes) == "number" then opts.tribes else Session.SOLO_TRIBES
 	local countdown = if type(opts) == "table" and type(opts.countdown_ticks) == "number"
 		then opts.countdown_ticks
@@ -436,6 +464,13 @@ function Session.start_solo(self: any, p_difficulty: number, map_id: string?, op
 		max_humans = 1,
 		time_limit_s = 0,
 		map_id = self.map_id,
+		-- (this fork: campaign) a story mission's match: `opts.nation_limit` = that many of the map's
+		-- countries (the Sim's own option), `opts.rivals` = { { name, smart } } AI commanders added as
+		-- bot players (_build_local; their ids land in self.rivals). Both nil for every other match.
+		nation_limit = if type(opts) == "table" and type(opts.nation_limit) == "number" then opts.nation_limit else nil,
+		rivals = if type(opts) == "table" and type(opts.rivals) == "table" then opts.rivals else nil,
+		-- (ours, round 5) war cards every 2 minutes (Core/SimCards); a mission may turn them off
+		cards = not (type(opts) == "table" and opts.cards == false),
 	}, self:local_display_name())
 end
 
@@ -502,7 +537,16 @@ end
 
 --- Does the player have Arsenal item `key`?
 function Session.has_unlock(self: any, key: string): boolean
-	return self.inventory.unlocks[key] == true
+	if self.inventory.unlocks[key] == true then
+		return true
+	end
+	-- (round 5: missions) lent by the story mission on screen, for its match only
+	if self.mode == MODE_SOLO and self.solo_lend ~= nil and self.solo_lend[key] == true then
+		return true
+	end
+	-- (agent N, round 5) a campaign reward: earned by its mission's first win (the progress record)
+	local p = self.last_progress
+	return type(p) == "table" and Arsenal.campaign_has(key, p.campaign)
 end
 
 --- Unlock Arsenal item `key` with Stars (the answer comes as unlock_result; the inventory follows).
@@ -578,7 +622,17 @@ function Session._apply_own_unlocks(self: any)
 		if self._sim ~= sim then
 			return
 		end
-		sim:set_unlocks(st.local_owner, Arsenal.mask(self.inventory.unlocks))
+		-- (agent N, round 5: and the campaign rewards the progress record has earned)
+		local p = self.last_progress
+		local camp = if type(p) == "table" then Arsenal.campaign_bits(p.campaign) else 0
+		-- (round 5: missions) and the units a story mission lends to this match
+		local lent = if self.solo_lend ~= nil then Arsenal.mask(self.solo_lend) else 0
+		sim:set_unlocks(st.local_owner, bit32.bor(Arsenal.mask(self.inventory.unlocks), camp, lent))
+	end
+	-- (ours, round 5) the war card boosters (Data/Arsenal `card_luck` / `card_extra`)
+	if type(sim.set_card_perks) == "function" then
+		local u = self.inventory.unlocks
+		sim:set_card_perks(st.local_owner, u.card_luck == true, u.card_extra == true)
 	end
 end
 
@@ -595,10 +649,30 @@ function Session._solo_report(self: any, left: boolean)
 		return
 	end
 	self._solo_reported = true
+	-- (this fork) a story mission's own result rides along (server/Progress)
+	local extra = self.solo_extra
+	if type(extra) == "function" then
+		local ok, c = pcall(extra, left)
+		if ok and type(c) == "table" then
+			result.campaign = c
+		end
+	end
 	local net = self.env.net
 	if net ~= nil and net.connected and type(net.send) == "function" then
 		net.send(OP.SOLO_RESULT, result)
 	end
+end
+
+--- (this fork: campaign) A story mission is won before the match's own end (its goal is below the
+--- 80% that ends a match): report this life now, as a match played to its end and not one walked away
+--- from, so its Stars and the mission's result (self.solo_extra) go to the server together. Once a
+--- life, like every solo report. True when a report went out or had already gone.
+function Session.report_solo(self: any): boolean
+	if self.mode ~= MODE_SOLO or self._tracker == nil then
+		return false
+	end
+	self:_solo_report(false)
+	return self._solo_reported
 end
 
 --- Open one bought crate (the answer comes as crate_result; the inventory follows).
@@ -1028,12 +1102,25 @@ function Session._build_local(self: any, config: { [string]: any }, human_name: 
 	if human_name ~= "" then
 		id = sim:add_human("local", human_name)
 	end
+	-- (this fork: campaign) a story mission's rival commanders: bot players, as a public match has
+	-- (they pick their own start while the spawn countdown runs)
+	local rivals: { number } = {}
+	if id ~= 0 and type(config.rivals) == "table" then
+		for _, r in config.rivals do
+			if type(r) == "table" and type(r.name) == "string" and r.name ~= "" then
+				local rid = sim:add_bot_player(r.name, r.smart == true)
+				if rid > 0 then
+					table.insert(rivals, rid)
+				end
+			end
+		end
+	end
 	local snap = sim:snapshot()
 	Coop.check()
 	local gs = GameState.new(map)
 	gs:load_snapshot(snap)
 	gs.local_owner = id
-	return { sim = sim, state = gs, id = id, serial = serial }
+	return { sim = sim, state = gs, id = id, serial = serial, rivals = rivals }
 end
 
 function Session._core(self: any, name: string): any
@@ -1121,6 +1208,7 @@ function Session._finish_build(self: any, r: { [string]: any })
 	self._tracker = nil
 	self._solo_reported = false
 	self.last_award = nil
+	self.rivals = if type(r.rivals) == "table" then r.rivals else {} -- (this fork: campaign)
 	if self._build_mode == MODE_SOLO and r.id ~= 0 then
 		self:_apply_own_cosmetics(r.id)
 		self:_apply_own_unlocks()
@@ -1194,7 +1282,9 @@ function Session._local_process(self: any, dt: number)
 			break -- (it goes on next frame)
 		end
 		local s0 = env.now()
+		profilebegin("CEC sim slice")
 		local finished = job:step(left)
+		profileend()
 		local spent = env.now() - s0
 		self._step_spent += spent
 		perf.step_s += spent
@@ -1204,7 +1294,10 @@ function Session._local_process(self: any, dt: number)
 		end
 		self._step_job = nil
 		done_ticks += 1
-		if not self:_step_done(job, sim) then
+		profilebegin("CEC apply tick")
+		local go_on = self:_step_done(job, sim)
+		profileend()
+		if not go_on then
 			break
 		end
 	end
@@ -1529,6 +1622,16 @@ function Session._on_net(self: any, op: number, ...: any)
 			}
 			self.last_award = award
 			self:_emit("stars_awarded", award)
+		end
+	elseif op == OP.PROGRESS then
+		local p = ...
+		if type(p) == "table" then
+			self.last_progress = p
+			-- (round 5) a campaign unit the record has just earned works in the solo match on screen
+			if self.mode == MODE_SOLO and self.state ~= nil and (self.state.local_owner or 0) ~= 0 then
+				self:_apply_own_unlocks()
+			end
+			self:_emit("progress", p)
 		end
 	elseif op == OP.UNLOCK_RESULT then
 		local key, ok, reason = ...

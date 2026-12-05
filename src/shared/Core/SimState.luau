@@ -23,6 +23,8 @@ local Coop = require("../Net/Coop")
 local MAXO = Defs.MAX_OWNERS
 local STRUCT_KINDS = 16
 local F_FALLOUT = Defs.F_FALLOUT
+local F_HOT = Defs.F_HOT
+local FALLOUT_KEEP = 255 - Defs.F_FALLOUT_ALL
 
 local readi32 = buffer.readi32
 local writei32 = buffer.writei32
@@ -223,11 +225,22 @@ local function set_owner(self: any, t: number, nw: number)
 		local flags = self.flags
 		local f = readu8(flags, t)
 		if bit32.band(f, F_FALLOUT) ~= 0 then
-			f = bit32.band(f, 0xFE)
+			-- (ours, 2026-12-05: every fallout bit goes, and ash retaken pays salvage; SimFallout)
+			local hot = bit32.band(f, F_HOT) ~= 0
+			f = bit32.band(f, FALLOUT_KEEP)
 			writeu8(flags, t, f)
 			local d_flags = self.d_flags
 			d_flags[#d_flags + 1] = t * 256 + f
 			self.fallout_count -= 1
+			if not hot then
+				local g = self.R.FALLOUT_SALVAGE
+				self.o_gold[nw] += g
+				local fs = self.fo_salv
+				if fs ~= nil then
+					fs[nw] += g
+					self.salvage_paid += g
+				end
+			end
 		end
 		self.o_cx[nw] += tx
 		self.o_cy[nw] += ty
@@ -323,7 +336,7 @@ function SimState.install(C: any)
 		end
 		--- Tick at which PLAYING started (-1 before that).
 		self.playing_since = -1
-		--- Land tiles carrying fallout (fallout stays until the land is conquered again).
+		--- Land tiles carrying fallout (hot or ash: until the land is conquered again or heals, SimFallout).
 		self.fallout_count = 0
 		--- Diagnostics (bench only): troops spent / lost per owner, reset by the reader.
 		--- [id*5+0] attacks launched, +1 boats launched, +2 lost defending, +3 lost to nukes, +4 refunded
@@ -441,7 +454,7 @@ function SimState.install(C: any)
 		self.sc_tile = filled(MAXO, 0)
 		self.sc_neutral = 0
 		self.sc_neutral_tile = -1
-		--- Unowned fallout land touching the scanned border (one sample tile).
+		--- Unowned ash (fallout that is not hot) touching the scanned border (one sample tile).
 		self.sc_fallout_tile = -1
 		self.sc_cursor = filled(MAXO, -1)
 		self.coast = world.coastal
@@ -643,12 +656,14 @@ function SimState.install(C: any)
 			return
 		end
 		if on == 0 then
-			if bit32.band(readu8(self.flags, n), 1) == 0 then
+			local f = readu8(self.flags, n)
+			if bit32.band(f, 1) == 0 then
 				self.sc_neutral += 1
 				if self.sc_neutral_tile < 0 or bit32.band(self.rng:randi(), 15) == 0 then
 					self.sc_neutral_tile = n
 				end
-			elseif self.sc_fallout_tile < 0 then
+			elseif self.sc_fallout_tile < 0 and bit32.band(f, F_HOT) == 0 then
+				-- (ours: only ash; hot fallout can't be entered)
 				self.sc_fallout_tile = n
 			end
 			return

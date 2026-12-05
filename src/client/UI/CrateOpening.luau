@@ -2,7 +2,7 @@
 -- Opening a cosmetic crate: a Clash Royale-style show around a 3D chest (2026-09-29: the first version
 -- of opening a crate was not satisfying at all, and it should be super fun; the show was then made
 -- 3D, around a ready-made voxel chest).
--- The chest is BedWars' voxel block chest (Assets/CrateModel) in a
+-- The chest is our own iron-banded plank chest (Assets/CrateModel: plain Parts, 2026-12-04) in a
 -- ViewportFrame; the choreography follows Tribes' drop reveal (the same studio's game).
 --   land    the screen dims; the chest falls in stretched past air streaks, lands with a squash, dust,
 --           a floor ring and a shake; the title slams in;
@@ -57,8 +57,8 @@ local GOLD = Color3.fromRGB(255, 190, 72)
 local GOLD_LIGHT = Color3.fromRGB(255, 226, 150)
 local AMBIENT = ChestView.AMBIENT
 
-local FONT_B = Font.fromId(12187365977, Enum.FontWeight.Heavy)
-local FONT_M = Font.fromId(12187365977, Enum.FontWeight.Bold)
+local FONT_B = UITheme.display(900)
+local FONT_M = UITheme.display(700)
 
 local function c3(hex: number): Color3
 	return Color3.fromRGB((hex // 65536) % 256, (hex // 256) % 256, hex % 256)
@@ -74,6 +74,7 @@ end
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -283,7 +284,7 @@ function CrateOpening._build(self)
 	self._new = new("TextLabel", {
 		Name = "New",
 		BackgroundColor3 = Color3.fromRGB(235, 64, 64),
-		Text = "NEW!",
+		Text = "New!",
 		FontFace = FONT_B,
 		TextColor3 = Color3.new(1, 1, 1),
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -343,7 +344,7 @@ function CrateOpening._build(self)
 	self._hint_text = new("TextLabel", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		Text = "TAP TO OPEN",
+		Text = "Tap to open",
 		FontFace = FONT_B,
 		TextColor3 = Color3.new(1, 1, 1),
 		TextTransparency = 1,
@@ -381,21 +382,21 @@ function CrateOpening._build(self)
 	local row = UITheme.hbox(10)
 	row:set_alignment(W.ALIGN_CENTER)
 	self._row = row
-	self._wear_b = UITheme.button("WEAR IT", "PrimaryButton", "check", 48.0)
+	self._wear_b = UITheme.button("Wear it", "PrimaryButton", "check", 48.0)
 	self._wear_b.pressed:Connect(function()
 		if self._item then
 			self.wear:Fire(self._item)
 		end
 	end)
 	row:add_child(self._wear_b)
-	self._again_b = UITheme.button("OPEN ANOTHER", "GlassButton", "robux", 48.0)
+	self._again_b = UITheme.button("Open another", "GlassButton", "robux", 48.0)
 	self._again_b.pressed:Connect(function()
 		if self._phase == "choose" then
 			self.again:Fire()
 		end
 	end)
 	row:add_child(self._again_b)
-	self._done_b = UITheme.button("DONE", "GlassButton", "", 48.0)
+	self._done_b = UITheme.button("Done", "GlassButton", "", 48.0)
 	self._done_b.pressed:Connect(function()
 		self:close()
 	end)
@@ -435,10 +436,10 @@ function CrateOpening._layout(self)
 	self._tint.Size = UDim2.fromOffset(S * 3.2, S * 2.4)
 	self._tint.Position = UDim2.fromOffset(cx, cy)
 	self._title.Size = UDim2.fromOffset(S * 2, S * 0.16)
-	self._title.TextSize = ts(0.13, 24, 64)
+	self._title.TextSize = UITheme.raw_ts(ts(0.13, 24, 64), self._title.FontFace)
 	self._title.Position = UDim2.fromOffset(cx, cy - S * 0.64)
 	self._subtitle.Size = UDim2.fromOffset(S * 2, S * 0.06)
-	self._subtitle.TextSize = ts(0.042, 11, 20)
+	self._subtitle.TextSize = UITheme.raw_ts(ts(0.042, 11, 20), self._subtitle.FontFace)
 	self._subtitle.Position = UDim2.fromOffset(cx, cy - S * 0.53)
 	local hw = math.clamp(SL * 0.5, 150, 240) * u
 	self._hint.Size = UDim2.fromOffset(hw, hw * 0.2)
@@ -454,7 +455,7 @@ function CrateOpening._layout(self)
 	local y = card_y + ch * 0.5 + math.max(6 * u, S * 0.035)
 	for _, e in { { self._rarity, 0.075, 15, 36 }, { self._name, 0.1, 20, 50 }, { self._kind, 0.04, 11, 18 } } do
 		local l, size = e[1], ts(e[2], e[3], e[4])
-		l.TextSize = size
+		l.TextSize = UITheme.raw_ts(size, l.FontFace)
 		l.Size = UDim2.fromOffset(S * 1.6, size + 4)
 		l.Position = UDim2.fromOffset(cx, y + size * 0.5)
 		y += size + 3 * u
@@ -731,8 +732,8 @@ end
 
 function CrateOpening._title_in(self, gen: number)
 	local S = self._S
-	self._title.Text = "CRATE"
-	self._subtitle.Text = "A SKIN OR FLAG · NEVER A DUPLICATE"
+	self._title.Text = "Crate"
+	self._subtitle.Text = "A skin or flag, never a duplicate"
 	self._title_scale.Scale = 1.8
 	tween(self._title_scale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
 	tween(self._title, 0.12, { TextTransparency = 0 })
@@ -758,7 +759,7 @@ function CrateOpening._idle(self, gen: number): boolean
 	self._phase = "idle"
 	self._idle_st = { t = 0.0, next = 0.3, wt = -1.0 }
 	local touch = UserInputService ~= nil and UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-	self._hint_text.Text = if touch then "TAP TO OPEN" else "CLICK TO OPEN"
+	self._hint_text.Text = if touch then "Tap to open" else "Click to open"
 	tween(self._hint, 0.25, { BackgroundTransparency = 0.25 })
 	tween(self._hint_text, 0.25, { TextTransparency = 0 })
 	tween(self._hint_stroke, 0.25, { Transparency = 0.2 })
@@ -1041,12 +1042,12 @@ function CrateOpening._reveal(self, gen: number)
 	self._new_scale.Scale = 0
 	tween(self._new_scale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
 	-- the words
-	self._rarity.Text = string.upper(rar.name)
+	self._rarity.Text = UITheme.sentence(rar.name)
 	self._rarity.TextColor3 = col:Lerp(Color3.new(1, 1, 1), 0.15)
 	self._rarity_scale.Scale = 1.6
 	tween(self._rarity_scale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
 	self._name.Text = if it then it.name else "?"
-	self._kind.Text = if it and it.kind == "flag" then "FLAG · SHOWN BY YOUR NAME" else "TERRITORY SKIN"
+	self._kind.Text = if it and it.kind == "flag" then "Flag, shown by your name" else "Territory skin"
 	for i, l in { self._rarity, self._name, self._kind } do
 		local p = l.Position
 		l.Position = p + UDim2.fromOffset(0, S * 0.03)
@@ -1102,14 +1103,14 @@ function CrateOpening.refresh_buttons(self)
 	local it = Cosmetics.item(self._item)
 	local wearing = it ~= nil and info.wearing ~= nil and info.wearing(it.kind) == it.id
 	self._wear_b:set_disabled(wearing)
-	self._wear_b:set_text(if wearing then "WEARING" else "WEAR IT")
+	self._wear_b:set_text(if wearing then "Wearing" else "Wear it")
 	self._again_b:set_visible(info.can_more == true)
 	if (info.crates or 0) > 0 then
 		self._again_b:set_icon("crate")
-		self._again_b:set_text(if info.crates > 1 then string.format("OPEN NEXT (%d)", info.crates) else "OPEN NEXT")
+		self._again_b:set_text(if info.crates > 1 then string.format("Open next (%d)", info.crates) else "Open next")
 	else
 		self._again_b:set_icon("robux")
-		self._again_b:set_text(string.format("ANOTHER · %d", info.price or 49))
+		self._again_b:set_text(string.format("Another - %d", info.price or 49))
 	end
 	self:_layout()
 end

@@ -40,6 +40,7 @@ local RINGED = {
 	[Defs.S_DEFENSE] = true,
 	[Defs.S_ARTILLERY] = true,
 	[Defs.S_AIRFIELD] = true,
+	[Defs.S_FORTRESS or 11] = true, -- (agent N, round 5)
 }
 
 local HOSTILE_TINT = Color3.new(1.0, 0.2, 0.16)
@@ -298,6 +299,8 @@ function RangeLayer._build_kind(self: any): number
 			return Defs.S_ARTILLERY
 		elseif k == "airfield" then
 			return Defs.S_AIRFIELD
+		elseif k == "fortress" then
+			return Defs.S_FORTRESS
 		end
 	elseif ak == "sam" then
 		return Defs.S_SAM
@@ -326,6 +329,8 @@ function RangeLayer._range_of(self: any, sid: number, kind: number, cur: number)
 		return VR.artillery_range()
 	elseif kind == Defs.S_AIRFIELD then
 		return VR.airfield_range()
+	elseif kind == Defs.S_FORTRESS and type(VR.fortress_range) == "function" then
+		return VR.fortress_range()
 	elseif kind ~= Defs.S_SAM then
 		return VR.defense_range()
 	end

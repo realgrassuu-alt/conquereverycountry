@@ -94,6 +94,11 @@ function SimNaval.install(C)
 		if tg == id then
 			return false
 		end
+		if tg == 0 and bit32.band(readu8(self.flags, t), Defs.F_HOT) ~= 0 then
+			-- (ours, 2026-12-05: a fresh blast's fallout burns for a while, SimFallout)
+			self:msg(id, Defs.MSG_INFO, "That coast is still burning. Wait for it to cool")
+			return false
+		end
 		if tg ~= 0 and self:allied(id, tg) then
 			self:msg(id, Defs.MSG_INFO, string.format("%s is your ally", self.o_name[tg]))
 			return false
@@ -144,6 +149,9 @@ function SimNaval.install(C)
 		u.path = path
 		u.start_tick = tick
 		u.tpt = self.R.TRANSPORT_TPT_X100
+		if self.cards_on then
+			u.tpt = self:card_boat_tpt(id, u.tpt) -- (ours, round 5: war cards)
+		end
 		u.troops = troops
 		u.target_tile = t
 		u.body = water_body
@@ -162,22 +170,24 @@ function SimNaval.install(C)
 
 	-- Owned coastal tile on `water_body` closest to `near` (-1 if none).
 	function C:nearest_own_coast(id: number, water_body: number, near: number): number
-		local owner = self.owner
-		local map = self.map
-		local cb = map.coast_body
-		local coast_list = map.coast_list
+		-- (round 6 perf, agent R) the owner's own coast list (SimState: exactly its coastal tiles), not
+		-- the whole map's for every launch; a tie goes to the lower tile, as the map's list (in tile
+		-- order) gave it
+		local cb = self.map.coast_body
 		local dist2 = self.dist2
+		local cnext = self.cnext
 		local best = -1
 		local bd = 1099511627776 -- 1 << 40
-		for k = 0, map.coast_count - 1 do
-			local c = readi32(coast_list, k * 4)
-			if readi32(owner, c * 4) == id and readu16(cb, c * 2) == water_body then
+		local c = self.chead[id]
+		while c ~= nil and c ~= -1 do
+			if readu16(cb, c * 2) == water_body then
 				local d = dist2(c, near)
-				if d < bd then
+				if d < bd or (d == bd and c < best) then
 					bd = d
 					best = c
 				end
 			end
+			c = cnext[c]
 		end
 		return best
 	end
@@ -233,7 +243,8 @@ function SimNaval.install(C)
 	end
 
 	function C:_landable(id: number, t: number): boolean
-		if readu8(self.land, t) == 0 then
+		-- (ours, 2026-12-05: nothing lands on hot fallout, SimFallout)
+		if readu8(self.land, t) == 0 or bit32.band(readu8(self.flags, t), Defs.F_HOT) ~= 0 then
 			return false
 		end
 		local tg = readi32(self.owner, t * 4)

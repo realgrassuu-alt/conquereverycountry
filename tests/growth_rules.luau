@@ -44,7 +44,7 @@ end
 local TYPE = { [Defs.KIND_HUMAN] = "Human", [Defs.KIND_NATION] = "Nation", [Defs.KIND_TRIBE] = "Bot" }
 
 -- maxTroops: 2 * (tiles^0.6 * 1000 + 50000) + sum of finished city levels *
--- cityTroopIncrease (250k); Bot / 3; Nation x {0.5, 0.75, 1, 1.25} by difficulty.
+-- cityTroopIncrease (250k, upstream's; ours was 225k from 2026-12-03 to 2026-12-04); Bot / 3; Nation x {0.5, 0.75, 1, 1.25} by difficulty.
 function Formula.maxTroops(ptype: string, tiles: number, city_levels: number, difficulty: number): number
 	local m = 2 * (tiles ^ 0.6 * 1000 + 50000) + city_levels * 250000
 	if ptype == "Bot" then
@@ -82,7 +82,7 @@ function Formula.startManpower(ptype: string, difficulty: number): number
 	end
 	return 25000
 end
--- goldAdditionRate (gold multiplier 1).
+-- goldAdditionRate (gold multiplier 1): 50 / 100, upstream's (ours was 55 / 110 from 2026-12-03 to 2026-12-04).
 function Formula.goldAdditionRate(ptype: string): number
 	return if ptype == "Bot" then 50 else 100
 end
@@ -90,11 +90,11 @@ end
 function Formula.largeTerritoryBonus(tiles: number, depth: number): number
 	return 1 - depth * (1 / (1 + math.exp(-2.5 * (math.log(tiles) - math.log(300000)))))
 end
--- terrainAttackBase.
+-- terrainAttackBase, with our 2026-12-04 "rugged ground" (upstream: H 100 / 20, M 120 / 25).
 Formula.TERRAIN = {
 	P = { mag = 80, tileCost = 16.5, prio = 1 },
-	H = { mag = 100, tileCost = 20, prio = 1.5 },
-	M = { mag = 120, tileCost = 25, prio = 2 }, -- prio: the magnitude in a tile's attack priority
+	H = { mag = 110, tileCost = 22, prio = 1.5 },
+	M = { mag = 150, tileCost = 30, prio = 2 }, -- prio: the magnitude in a tile's attack priority
 }
 -- attackLogic. `def` = nil for terra nullius.
 function Formula.attackLogic(terrain: string, attackTroops: number, att: any, def: any?, borderSize: number)

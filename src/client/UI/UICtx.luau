@@ -394,6 +394,8 @@ function UICtx.new()
 	self.reserved_top_left = Rect.new(0, 0, 420, 320)
 	--- The Roblox top bar button row (its buttons draw above our layer), padded.
 	self.airship_bar = Rect.new(0, 0, 350, 58)
+	--- (this fork) UIRoot sets this: re-stack the top centre column (restack_top)
+	self.top_stack_fn = nil :: (() -> ())?
 
 	self.ratio = UICtx.DEFAULT_RATIO
 	--- The Attack bar stops here (1 = no cap) and an order leaves this share of the army's cap at home
@@ -1034,7 +1036,14 @@ end
 --- Where a top-centred panel of width `w` can sit at height `y` without touching the top-left
 --- reserved HUD: returns dx from centre, top. Shifts right when there is room, otherwise drops the
 --- panel below the top bar row.
+--- (this fork, 2026-12-04, the owner: "make this world control ui ... in middle instead of right
+--- leaning and move it below the topbar") Desktop: always centred, under the top bar row (Roblox's
+--- buttons and ours). Roblox's chat window, when open, is the player's to close: it does not push the
+--- status pill, the spawn banner or the notices sideways any more. Phones keep upstream's rule.
 function UICtx.place_top(self: any, w: number, y: number): (number, number)
+	if not self.compact then
+		return 0.0, math.max(y, self.airship_bar.Max.Y)
+	end
 	local margin = 8.0
 	local left = (self.vp.X - w) * 0.5
 	local res = self.reserved_top_left
@@ -1046,6 +1055,18 @@ function UICtx.place_top(self: any, w: number, y: number): (number, number)
 		return dx, y
 	end
 	return 0.0, res.Max.Y + 4.0
+end
+
+--- (this fork) A card of the top centre column was shown, hidden or changed size: the column is
+--- stacked again (UIRoot._stack_top: every card under the one before, clear of the top row). False
+--- without a UI root (tests, the screens tool): the caller places its card by itself.
+function UICtx.restack_top(self: any): boolean
+	local fn = self.top_stack_fn
+	if type(fn) ~= "function" then
+		return false
+	end
+	fn()
+	return true
 end
 
 --- Horizontal nudge for a top-centred panel of width `w` so it clears the reserved top-left area.
@@ -1441,7 +1462,8 @@ function UICtx.terrain_title(self: any, tile: number): string
 		return ""
 	end
 	if s:has_fallout(tile) then
-		return "Fallout"
+		-- (ours, 2026-12-05: Core/SimFallout's stages)
+		return if s.is_hot ~= nil and s:is_hot(tile) then "Burning" else "Ash"
 	end
 	local t = self:terrain_at(tile)
 	if t == Defs.T_OCEAN then

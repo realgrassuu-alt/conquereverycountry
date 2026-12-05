@@ -88,6 +88,14 @@ function ViewRules.airfield_range(): number
 	return if type(Rules.launch_range) == "function" then Rules.launch_range(Defs.N_AIRSTRIKE) else 156
 end
 
+--- (agent N, round 5) A Fortress's protection radius (tiles).
+function ViewRules.fortress_range(): number
+	if type(Rules.fortress_range) == "function" then
+		return Rules.fortress_range()
+	end
+	return ViewRules.defense_range()
+end
+
 --- Defense-post protection radius (tiles).
 function ViewRules.defense_range(): number
 	if type(Rules.defense_range) == "function" then

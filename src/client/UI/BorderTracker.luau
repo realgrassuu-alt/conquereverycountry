@@ -26,6 +26,8 @@ function BorderTracker.new()
 	--- scratch: the 4-neighbours of a tile (count in _nn)
 	self._nb = table.create(4, 0)
 	self._nn = 0
+	--- scratch: _on_change's copy of a changed tile's neighbours
+	self._nb2 = table.create(4, 0)
 	return self
 end
 
@@ -163,10 +165,16 @@ function BorderTracker._on_change(self: any, v: number)
 	else
 		border[i] = nil
 	end
-	-- Neighbours that belong to us may have gained or lost border status.
+	-- Neighbours that belong to us may have gained or lost border status. (_recheck's _is_border
+	-- overwrites _nb: they are copied into a second scratch first; this was a table.clone a changed
+	-- tile, hundreds a tick in a big war: perf 2026-12-04)
 	self:_neighbours4(i)
-	local ns = table.clone(self._nb)
-	for k = 1, self._nn do
+	local ns, n4 = self._nb2, self._nn
+	local src = self._nb
+	for k = 1, n4 do
+		ns[k] = src[k]
+	end
+	for k = 1, n4 do
 		self:_recheck(ns[k], own, mine_now)
 	end
 	self._dirty = true
@@ -216,17 +224,82 @@ function BorderTracker._refresh(self: any)
 	local own = s.owner
 	local map = s.map
 	local coastal = map.coastal
-	for i in self.border do
-		self:_neighbours4(i)
-		local nb = self._nb
-		for k = 1, self._nn do
-			local t = nb[k]
-			self:_note(owner_at(own, t), t, map)
+	if typeof(own) ~= "buffer" or typeof(coastal) ~= "buffer" then
+		-- (table grids: mock states in tests) the plain walk
+		for i in self.border do
+			self:_neighbours4(i)
+			local nb = self._nb
+			for k = 1, self._nn do
+				local t = nb[k]
+				self:_note(owner_at(own, t), t, map)
+			end
+			if u8(coastal, i) == 1 then
+				self._bodies[coast_body_of(map, i)] = true
+			end
 		end
-		if u8(coastal, i) == 1 then
-			self._bodies[coast_body_of(map, i)] = true
+		return
+	end
+	-- (perf, 2026-12-04) the same walk with the neighbours and _note inlined: a big nation late in a
+	-- World match has tens of thousands of border tiles (every coast, every crater), and this ran
+	-- every 400 ms while its border moved: 8-10 ms a time on a PC, a hitch on a phone. The sets it
+	-- builds are the same (the order of the visits does not matter to a set).
+	local me = self.me
+	local W = self.W
+	local last = W * (self.H - 1)
+	local flags = s.flags
+	local neighbours, bodies = self._neighbours, self._bodies
+	local neutral = false
+	for i in self.border do
+		local x = i % W
+		if x > 0 then
+			local t = i - 1
+			local o = buffer.readi32(own, t * 4)
+			if o ~= me then
+				if o ~= 0 then
+					neighbours[o] = true
+				elseif not neutral and map:is_contestable(t) and bit32.band(u8(flags, t), F_FALLOUT) == 0 then
+					neutral = true
+				end
+			end
+		end
+		if x < W - 1 then
+			local t = i + 1
+			local o = buffer.readi32(own, t * 4)
+			if o ~= me then
+				if o ~= 0 then
+					neighbours[o] = true
+				elseif not neutral and map:is_contestable(t) and bit32.band(u8(flags, t), F_FALLOUT) == 0 then
+					neutral = true
+				end
+			end
+		end
+		if i >= W then
+			local t = i - W
+			local o = buffer.readi32(own, t * 4)
+			if o ~= me then
+				if o ~= 0 then
+					neighbours[o] = true
+				elseif not neutral and map:is_contestable(t) and bit32.band(u8(flags, t), F_FALLOUT) == 0 then
+					neutral = true
+				end
+			end
+		end
+		if i < last then
+			local t = i + W
+			local o = buffer.readi32(own, t * 4)
+			if o ~= me then
+				if o ~= 0 then
+					neighbours[o] = true
+				elseif not neutral and map:is_contestable(t) and bit32.band(u8(flags, t), F_FALLOUT) == 0 then
+					neutral = true
+				end
+			end
+		end
+		if buffer.readu8(coastal, i) == 1 then
+			bodies[coast_body_of(map, i)] = true
 		end
 	end
+	self._touches_neutral = neutral
 end
 
 function BorderTracker._note(self: any, o: number, t: number, map: any)

@@ -45,7 +45,17 @@ Ev.REINFORCE = 33 -- id, troops, ready_tick  (Reinforcements arrived; the next c
 Ev.BONUS = 34 -- owner, tile, gold  (gold `owner` earned at `tile`, a train's
 --   stop at a station. Only for a person, and sent to that person alone)
 
+-- ours, round 5 (agent N): the Arsenal's new calls and munitions (SimArsenal)
+Ev.ARSENAL = 35 -- owner, unlock bit (Defs.UNLOCK), ready_tick, armed_until  (used: the next one is
+--   ready at ready_tick; Commandos stay ready for the next attack until armed_until, 0 = not armed)
+
+-- ours, round 5: war cards (Core/SimCards, Data/WarCards; 40+ leaves room for the round's other events)
+Ev.CARD_OFFER = 40 -- owner, moment, deadline_tick (0: none), keys...  (a person's offer)
+Ev.CARD = 41 -- owner, key, tick, moment, auto (1: taken for them)
+Ev.CARD_END = 42 -- owner, key, dropped (1: a shield given up early; else timed cards ended this tick)
+Ev.CARD_USE = 43 -- owner, kind  (a free credit of that build / nuke kind was spent)
+
 --- Number of event ids (ids are 0..COUNT-1).
-Ev.COUNT = 35
+Ev.COUNT = 44
 
 return Ev

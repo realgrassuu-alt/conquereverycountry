@@ -38,6 +38,7 @@ local BotFaces = require(script.Parent.BotFaces) :: any
 local FreshServers = require(script.Parent.FreshServers) :: any
 local TutorialData = require(Shared.Data.Tutorial) :: any
 local Staging = require(Shared.Data.Staging) :: any
+local Places = require(Shared.Data.Places) :: any
 local HttpService = game:GetService("HttpService")
 local MapList = require(Shared.Data.MapList) :: any
 local MatchServer = require(script.Parent.MatchServer) :: any
@@ -49,6 +50,23 @@ local DsGate = require(script.Parent.DsGate) :: any
 local Handoff = require(script.Parent.Handoff) :: any
 local Purchases = require(script.Parent.Purchases) :: any
 local Rewards = require(script.Parent.Rewards) :: any
+local Progress = require(script.Parent.Progress) :: any -- (this fork: Passport stamps, story missions)
+local ArsenalData = require(Shared.Data.Arsenal) :: any -- (round 5: the campaign units' bits)
+-- (this fork: the story's cast as avatars; only the story's portraits need it, so a fault in it or in
+-- Data/CastLooks must never stop the server: nil = the portraits draw their plates)
+local CastRigs: any = nil
+do
+	local rigs_mod = script.Parent:FindFirstChild("CastRigs")
+	local ok_rigs, rigs = false, "no CastRigs module" :: any
+	if rigs_mod ~= nil and rigs_mod:IsA("ModuleScript") then
+		ok_rigs, rigs = pcall(require, rigs_mod)
+	end
+	if ok_rigs and type(rigs) == "table" then
+		CastRigs = rigs
+	else
+		warn("[CastRigs] off: " .. tostring(rigs))
+	end
+end
 local General = require(script.Parent.General) :: any
 local Subscription = require(Shared.Data.Subscription) :: any
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -63,7 +81,7 @@ ServerMain.server = nil :: any
 ServerMain.MAX_MESSAGES_PER_SEC = 90
 --- The production experience (Rofront; build/publish.json). Other experiences running this code
 --- (Rofront Staging) stay off the services production shares.
-ServerMain.PROD_UNIVERSE = 10768172922
+ServerMain.PROD_UNIVERSE = 0 -- (this fork: upstream's universe removed; lobbies run on MemoryStore, no outside service)
 --- Team games and parties in production (docs/teams-and-parties.md; always on in Staging and Studio).
 ServerMain.TEAM_GAMES_LIVE = true
 --- SETTING messages per second per client (clients throttle each section to 2/s).
@@ -96,7 +114,7 @@ local function report_once(where: string, err: any)
 	end
 	reported[key] = true
 	reported_n += 1
-	warn(string.format("[RoWorldServer] %s failed: %s", where, text))
+	warn(string.format("[CEC] %s failed: %s", where, text))
 end
 
 local function core(name: string): any
@@ -153,6 +171,8 @@ function ServerMain.start()
 	local hop_at: { [Player]: number } = {}
 	--- the INVENTORY payload for a player (set below, with the paid-random-items policy)
 	local inventory_of: (any) -> any
+	--- (this fork) Roblox's paid-random-items policy lets this player open crates (set below)
+	local crates_ok: (Player) -> boolean
 	local hello_at: { [Player]: number } = {}
 	local joining_lobby: { [Player]: boolean } = {}
 	--- Players who came to watch (a hub's Watch teleport, or Studio's local Watch).
@@ -193,7 +213,8 @@ function ServerMain.start()
 	-- while it is the newest, and once it is outdated sends the players who start a solo match to a
 	-- fresh server (2026-10-04). Clients read workspace attribute RF_Outdated. Private servers,
 	-- match servers and Studio stay out of it.
-	if game.PrivateServerId == "" and not RunService:IsStudio() then
+	-- (OURS: only in the hub place; the play place hosts matches, and its version numbers are its own)
+	if game.PrivateServerId == "" and not RunService:IsStudio() and Places.is_hub_place(game.PlaceId) then
 		local ok_fresh, err_fresh = pcall(function()
 			local MSS = game:GetService("MemoryStoreService")
 			local Messaging = game:GetService("MessagingService")
@@ -316,7 +337,7 @@ function ServerMain.start()
 	ServerMain.handoff = handoff
 	local teleports = Teleports.for_place(game.PlaceId, function(players: { Player }, data: any): any
 		return handoff:stamp(players, data)
-	end)
+	end, Places)
 	local function lobby_maps(): { any }
 		local out = {}
 		for _, m in MapList.maps do
@@ -521,7 +542,24 @@ function ServerMain.start()
 		end,
 		-- the Arsenal a player has unlocked (Data/Arsenal), and their Stars for a public match
 		unlocks_of = function(peer: any): number
-			return if typeof(peer) == "Instance" then Purchases.unlock_mask(peer) else 0
+			if typeof(peer) ~= "Instance" then
+				return 0
+			end
+			-- (round 5) and the campaign units the progress record has earned (Data/Arsenal `campaign`:
+			-- Fortress m03, Commandos m07, Eraser m10), so they work in every match
+			local camp = Progress.campaign(peer)
+			local ok, bits = pcall(ArsenalData.campaign_bits, camp)
+			return bit32.bor(Purchases.unlock_mask(peer), if camp ~= nil and ok and type(bits) == "number" then bits else 0)
+		end,
+		-- (ours, round 5) the war card boosters (Data/Arsenal card_luck / card_extra, read like stars2x)
+		card_perks_of = function(peer: any): any
+			if typeof(peer) ~= "Instance" then
+				return nil
+			end
+			return {
+				luck = Purchases.has_unlock(peer, "card_luck"),
+				extra = Purchases.has_unlock(peer, "card_extra"),
+			}
 		end,
 		on_result = function(peer: any, result: any)
 			if typeof(peer) == "Instance" then
@@ -758,6 +796,7 @@ function ServerMain.start()
 		end)
 	end
 
+	-- lihfolk-ignore: remote-unvalidated-args (one dispatcher: op is checked here, each op's branch checks its own)
 	to_server.OnServerEvent:Connect(function(player: Player, op: any, ...: any)
 		if type(op) ~= "number" then
 			return
@@ -788,6 +827,7 @@ function ServerMain.start()
 			end)
 			send(player, OP.CREDITS, Purchases.credits(player))
 			send(player, OP.INVENTORY, inventory_of(player))
+			Progress.send(player) -- (this fork)
 			if Subscription.id() ~= "" then
 				send(player, OP.GENERAL, General.state(player))
 			end
@@ -884,6 +924,12 @@ function ServerMain.start()
 		elseif op == OP.ANALYTICS then
 			local a_used = analytics_budget[player] or 0
 			if a_used >= ServerMain.MAX_ANALYTICS_PER_SEC then
+				-- (this fork) a solo match's clock starts even in a burst of reports: its Stars, its
+				-- Passport stamps and a story mission's result are all refused without it (Rewards)
+				local k0, m0 = ...
+				if k0 == "match_start" then
+					Rewards.solo_started(player, m0)
+				end
 				return
 			end
 			analytics_budget[player] = a_used + 1
@@ -910,6 +956,21 @@ function ServerMain.start()
 				local ok, err = pcall(Rewards.solo_result, player, report)
 				if not ok then
 					report_once("Rewards.solo_result", err)
+				end
+			end)
+		elseif op == OP.DAILY then
+			-- (this fork) the daily challenges and the login streak: claim one, claim today's streak day,
+			-- or send the record again (server/Progress.daily; it decides, and pays once)
+			local c_used = credit_budget[player] or 0
+			local what, slot = ...
+			if c_used >= ServerMain.MAX_CREDIT_USES_PER_SEC or type(what) ~= "string" or #what > 8 then
+				return
+			end
+			credit_budget[player] = c_used + 1
+			task.spawn(function()
+				local ok, err = pcall(Progress.daily, player, what, slot)
+				if not ok then
+					report_once("Progress.daily", err)
 				end
 			end)
 		elseif op == OP.STARTER_SEEN then
@@ -964,7 +1025,7 @@ function ServerMain.start()
 							hop = true,
 							solo = { d = math.clamp(math.floor(difficulty), 0, 2), m = map_id },
 						}))
-						game:GetService("TeleportService"):TeleportAsync(game.PlaceId, { player }, opts)
+						game:GetService("TeleportService"):TeleportAsync(Places.hub_place(game.PlaceId), { player }, opts)
 					end)
 					going = ok
 					if not ok then
@@ -1002,6 +1063,12 @@ function ServerMain.start()
 				return
 			end
 			credit_budget[player] = c_used + 1
+			-- (this fork) the policy is checked here too, not only by the interface that hides the crates:
+			-- where paid random items are restricted (or not known yet) no crate opens; credits stay kept
+			if not crates_ok(player) then
+				send(player, OP.CRATE_RESULT, false, "restricted")
+				return
+			end
 			task.spawn(function()
 				local ok, res = Purchases.open_crate(player)
 				send(player, OP.CRATE_RESULT, ok, res)
@@ -1338,6 +1405,9 @@ function ServerMain.start()
 		inv.crates_allowed = crates_allowed[player] == true
 		return inv
 	end
+	crates_ok = function(player: Player): boolean
+		return crates_allowed[player] == true
+	end
 	local function check_policy(player: Player)
 		local ok, info = pcall(function()
 			return PolicyService:GetPolicyInfoForPlayerAsync(player)
@@ -1432,7 +1502,62 @@ function ServerMain.start()
 	end)
 	-- Stars for matches (shared/Data/Stars): public matches as this server measured them, solo
 	-- matches on the client's report within what the clock allows
+	-- (this fork) Passport stamps and story mission stars: a DataStore of their own (server/Progress)
+	local got_progress, progress_store = pcall(function()
+		return DsGate.wrap(
+			DataStoreService:GetDataStore(Progress.STORE .. (if RunService:IsStudio() then "_studio" else ""))
+		)
+	end)
+	if not got_progress then
+		warn("[Progress] no DataStore here: stamps and missions are kept for this session only")
+		local rows: { [string]: any } = {}
+		progress_store = {
+			GetAsync = function(_: any, k: string): any
+				return rows[k]
+			end,
+			UpdateAsync = function(_: any, k: string, fn: (any) -> any): any
+				local v = fn(rows[k])
+				if v ~= nil then
+					rows[k] = v
+				end
+				return v
+			end,
+		}
+	end
+	-- (this fork: story) the cast's avatars, built in the background for the portraits
+	if CastRigs ~= nil then
+		local ok_start, err_start = pcall(CastRigs.start)
+		if not ok_start then
+			report_once("CastRigs.start", err_start)
+		end
+	end
+	Progress.configure({
+		datastore = progress_store,
+		add_stars = Purchases.add_stars,
+		send = function(player: Player, payload: any)
+			send(player, OP.PROGRESS, payload)
+		end,
+		log = print,
+		warn = warn,
+		-- (Creator Dashboard: "Passport Stamps", "Campaign Mission Won / Improved")
+		on_stamps = function(player: Player, new: number, total: number)
+			pcall(Analytics.stamps, player, new, total)
+		end,
+		on_mission = function(player: Player, level: string, stars: number, before: number)
+			pcall(Analytics.mission, player, level, stars, before)
+		end,
+		-- ("Daily Done / Claimed / Streak": the daily challenges, Data/Daily)
+		on_daily = function(player: Player, what: string, value: number, detail: string?)
+			pcall(Analytics.daily, player, what, value, detail)
+		end,
+		-- (round 5) the record was read, or a mission's first win landed: the match the player is in
+		-- gets the campaign units it unlocks at once (unlocks_of above)
+		on_campaign = function(player: Player)
+			pcall(server.unlocks_changed, server, player)
+		end,
+	})
 	Rewards.configure({
+		progress = Progress.result,
 		add_stars = Purchases.add_stars,
 		double = function(player: Player): boolean
 			return Purchases.has_unlock(player, "stars2x")
@@ -1493,6 +1618,7 @@ function ServerMain.start()
 	end
 	Players.PlayerAdded:Connect(function(player: Player)
 		task.spawn(Purchases.load, player)
+		task.spawn(Progress.load, player)
 		task.spawn(check_policy, player)
 		task.spawn(General.joined, player)
 		Analytics.joined(player)
@@ -1508,6 +1634,7 @@ function ServerMain.start()
 	end)
 	for _, p in Players:GetPlayers() do
 		task.spawn(Purchases.load, p)
+		task.spawn(Progress.load, p)
 		task.spawn(check_policy, p)
 		task.spawn(General.joined, p)
 		Analytics.joined(p)
@@ -1532,6 +1659,7 @@ function ServerMain.start()
 		policy_known[player] = nil
 		General.release(player)
 		Rewards.release(player)
+		Progress.release(player)
 		if handoff:leaving(player) then
 			-- on one of our teleports: their record goes along once this server's writes have landed,
 			-- and Stars still owed to them are kept for the next server (which the handoff tells)

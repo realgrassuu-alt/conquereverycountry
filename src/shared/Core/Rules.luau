@@ -27,6 +27,7 @@
 -- returned a Vector2 return two numbers (nuke_radii → inner, outer). PackedFloat32Array constants
 -- are rounded to float32 like the Godot version.
 local Defs = require("./Defs")
+local WarCards = require("../Data/WarCards") -- ours, round 5: the price a war card sets (cost_of)
 
 local f32 = Defs.f32
 local function f32t(values: { number }): { [number]: number }
@@ -118,6 +119,8 @@ local function build(K_LIN: number): any
 	-- ---------------------------------------------------------------------------------------------
 	-- Troops (maxTroops, troopIncreaseRate, cityTroopIncrease)
 	-- ---------------------------------------------------------------------------------------------
+	--- cityTroopIncrease per city level: 250K, upstream's. (Our 2026-12-03 balance had 225K; back to
+	--- upstream on 2026-12-04, the owner: "game is way too fast now, just copy old balance".)
 	Rules.CITY_TROOPS = 250000.0
 	--- Tribes: maxTroops / 3, growth x 0.5.
 	Rules.TRIBE_CAP_DIV = 3.0
@@ -136,9 +139,9 @@ local function build(K_LIN: number): any
 		return Rules.START_TROOPS_HUMAN
 	end
 
-	--- maxTroops = 2 * (numTiles^0.6 * 1000 + 50000) + cities * 250k, numTiles in full-size tiles.
+	--- maxTroops = 2 * (numTiles^0.6 * 1000 + 50000) + cities * CITY_TROOPS, numTiles in full-size tiles.
 	function Rules.max_troops(kind: number, tiles: number, cities: number, difficulty: number): number
-		local m = 2.0 * ((math.max(tiles, 0) * K_AREA) ^ 0.6 * 1000.0 + 50000.0) + cities * 250000.0
+		local m = 2.0 * ((math.max(tiles, 0) * K_AREA) ^ 0.6 * 1000.0 + 50000.0) + cities * Rules.CITY_TROOPS
 		if kind == KIND_TRIBE then
 			return m / 3.0
 		end
@@ -152,12 +155,16 @@ local function build(K_LIN: number): any
 	--- (1 - troops/max) [tribes x0.5, nations by difficulty]; the result is min(troops + toAdd, max) -
 	--- troops, so troops above the cap snap to it. This is the float the UI shows; each tick adds it
 	--- as whole troops, which truncates it (see troop_growth_applied).
-	function Rules.troop_growth(kind: number, troops: number, cap: number, difficulty: number): number
+	--- `boost` (ours): the owner's Barracks (barracks_boost), a share added to a positive toAdd.
+	function Rules.troop_growth(kind: number, troops: number, cap: number, difficulty: number, boost: number?): number
 		local add = (10.0 + math.max(troops, 0.0) ^ 0.73 / 4.0) * (1.0 - troops / math.max(cap, 1.0))
 		if kind == KIND_TRIBE then
 			add *= 0.5
 		elseif kind == KIND_NATION then
 			add *= Rules.NATION_GROWTH_MULT[clampi(difficulty, 0, 2)]
+		end
+		if boost ~= nil and boost > 0 and add > 0 then
+			add *= 1.0 + boost
 		end
 		return math.min(troops + add, cap) - troops
 	end
@@ -165,26 +172,70 @@ local function build(K_LIN: number): any
 	--- What one tick really adds: troops grow in whole troops, a positive rate adds
 	--- floor(x) and a negative rate removes floor(-x), i.e. the rate
 	--- truncated toward zero.
-	function Rules.troop_growth_applied(kind: number, troops: number, cap: number, difficulty: number): number
-		return trunc(Rules.troop_growth(kind, troops, cap, difficulty))
+	function Rules.troop_growth_applied(
+		kind: number,
+		troops: number,
+		cap: number,
+		difficulty: number,
+		boost: number?
+	): number
+		return trunc(Rules.troop_growth(kind, troops, cap, difficulty, boost))
+	end
+
+	--- Barracks (ours, 2026-12-03): each finished Barracks level adds to its owner's troop growth,
+	--- the first BARRACKS_BOOST, each next one BARRACKS_DECAY times the one before, BARRACKS_MAX at
+	--- most (+10 %, +16.5 %, +20.7 %, +23.5 %, then +25 %). A City raises the cap (it pays most while
+	--- an army is near it); a Barracks refills an army faster (it pays most after a war). Prices:
+	--- build_cost "barracks". (2026-12-04 balance, the owner: "game is way too fast now": was +15 %
+	--- falling off 0.7 to +40 %; with the AI building them every match ran faster than upstream's.)
+	Rules.BARRACKS_BOOST = 0.1
+	Rules.BARRACKS_DECAY = 0.65
+	Rules.BARRACKS_MAX = 0.25
+
+	--- The troop growth share `levels` finished Barracks levels add (0 for none).
+	function Rules.barracks_boost(levels: number): number
+		if levels == nil or levels <= 0 then
+			return 0.0
+		end
+		local b = Rules.BARRACKS_BOOST * (1.0 - Rules.BARRACKS_DECAY ^ levels) / (1.0 - Rules.BARRACKS_DECAY)
+		return math.min(b, Rules.BARRACKS_MAX)
 	end
 
 	-- ---------------------------------------------------------------------------------------------
 	-- Gold (goldAdditionRate, conquerGoldAmount)
 	-- ---------------------------------------------------------------------------------------------
-	--- goldAdditionRate: 100 per tick for humans and nations, 50 for tribes.
+	--- goldAdditionRate per tick: 100 for humans and nations, 50 for tribes, upstream's (our
+	--- 2026-12-03 110 / 55 went back on 2026-12-04 with the rest of that balance).
 	Rules.GOLD_PER_TICK = 100.0
 	Rules.TRIBE_GOLD_PER_TICK = 50.0
 
 	function Rules.gold_per_tick(kind: number): number
-		return if kind == KIND_TRIBE then 50.0 else 100.0
+		return if kind == KIND_TRIBE then Rules.TRIBE_GOLD_PER_TICK else Rules.GOLD_PER_TICK
 	end
 
-	--- Passive gold per second (goldAdditionRate x 10). Trade ships, trains and conquests come on top.
-	--- (Signature kept for the UI; territory and factories don't change it.)
-	function Rules.passive_income(kind: number, tiles: number, _factories: number?, _difficulty: number?): number
+	--- Bank (ours, 2026-12-03): gold a second its owner's finished Bank levels pay, the first level
+	--- BANK_GOLD, each next one BANK_DECAY times the one before, BANK_GOLD_MAX at most (250, 450,
+	--- 610, 738 ... 1,000 a second). Steady and needs no coast or neighbours, unlike a Port's
+	--- ships or a Factory's trains; past the second it pays back slowly. Prices: build_cost "bank".
+	--- (2026-12-04 balance: was 500 a level up to 2,000, half again a nation's 1,000 passive gold.)
+	Rules.BANK_GOLD = 250.0
+	Rules.BANK_DECAY = 0.8
+	Rules.BANK_GOLD_MAX = 1000.0
+
+	--- Gold a second `levels` finished Bank levels pay (0 for none).
+	function Rules.bank_income(levels: number?): number
+		if levels == nil or levels <= 0 then
+			return 0.0
+		end
+		local g = Rules.BANK_GOLD * (1.0 - Rules.BANK_DECAY ^ levels) / (1.0 - Rules.BANK_DECAY)
+		return math.min(math.floor(g + 0.5), Rules.BANK_GOLD_MAX)
+	end
+
+	--- Passive gold per second (goldAdditionRate x 10) plus what the owner's finished Bank levels
+	--- (`banks`) pay. Trade ships, trains and conquests come on top. Territory doesn't change it.
+	function Rules.passive_income(kind: number, tiles: number, banks: number?, _difficulty: number?): number
 		if tiles > 0 then
-			return Rules.gold_per_tick(kind) * 10.0
+			return Rules.gold_per_tick(kind) * 10.0 + Rules.bank_income(banks)
 		end
 		return 0.0
 	end
@@ -202,13 +253,14 @@ local function build(K_LIN: number): any
 	Rules.STRUCT_MIN_DIST = 15.0 / K_LIN
 	Rules.STRUCT_SPACING = math.ceil(15.0 / K_LIN)
 	Rules.WARSHIP_KIND_NAME = "warship"
-	--- defensePostRange 30 full-size tiles; inside it a post multiplies mag x5 (defensePostDefenseBonus) and
-	--- tileCost x3 (defensePostSpeedBonus).
+	--- defensePostRange 30 full-size tiles. Inside it a post multiplies mag x5 (defensePostDefenseBonus)
+	--- and tileCost x3 (defensePostSpeedBonus), upstream's (our 2026-12-03 x6 and cheaper post went
+	--- back on 2026-12-04).
 	Rules.DEFENSE_RANGE_FULL = 30.0
 	Rules.DEFENSE_POST_MAG = 5.0
 	Rules.DEFENSE_POST_COST = 3.0
 	--- Integer radius of the defense-post coverage map (ceil of defense_range()).
-	Rules.DEFENSE_RADIUS = math.ceil(30.0 / K_LIN)
+	Rules.DEFENSE_RADIUS = math.ceil(Rules.DEFENSE_RANGE_FULL / K_LIN)
 	--- SAMCooldown / SiloCooldown: 90 ticks per missile; a SAM or silo holds `level` missiles.
 	Rules.SAM_COOLDOWN_TICKS = 90
 	Rules.SILO_COOLDOWN_TICKS = 90
@@ -218,11 +270,11 @@ local function build(K_LIN: number): any
 	--- constructionDuration (ticks), index = Defs.S_*: city 2 s, port 5 s, factory 2 s,
 	--- defense post 5 s, SAM 30 s, silo 10 s. A structure under construction blocks placement and
 	--- counts for prices but does nothing and can't be upgraded.
-	--- (Arsenal: artillery 8 s, airfield 10 s, railgun 15 s.)
-	Rules.BUILD_TICKS = zt({ 20, 50, 20, 50, 300, 100, 80, 100, 150 })
-	--- Upgradable: city, port, factory, SAM and silo gain levels; defense posts don't (nor
-	--- the Arsenal's structures).
-	Rules.UPGRADABLE = zt({ 1, 1, 1, 0, 1, 1, 0, 0, 0 })
+	--- (Arsenal: artillery 8 s, airfield 10 s, railgun 15 s, fortress 15 s. Ours: barracks 4 s, bank 4 s.)
+	Rules.BUILD_TICKS = zt({ 20, 50, 20, 50, 300, 100, 80, 100, 150, 40, 40, 150 })
+	--- Upgradable: city, port, factory, SAM, silo, barracks and bank gain levels; defense posts
+	--- don't (nor the Arsenal's structures).
+	Rules.UPGRADABLE = zt({ 1, 1, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0 })
 	--- Build search radius (15 full-size tiles): a build click floods the builder's own
 	--- connected land within this range and builds on the nearest tile with no structure closer than
 	--- STRUCT_MIN_DIST. radiusPortSpawn (20 full-size tiles, manhattan) limits where a port may snap to the coast.
@@ -239,7 +291,7 @@ local function build(K_LIN: number): any
 
 	--- Defense-post protection radius in OUR tiles (euclidean, map.range_d2).
 	function Rules.defense_range(): number
-		return 30.0 / K_LIN
+		return Rules.DEFENSE_RANGE_FULL / K_LIN
 	end
 
 	--- SAM interception range in OUR tiles for a SAM of `level` (euclidean, map.range_d2).
@@ -251,10 +303,17 @@ local function build(K_LIN: number): any
 	--- Gold cost of the next structure (or level) of `kind_name`. `owned_count` is the owner's
 	--- cost count (see cost_count_kinds / cost_of). Upgrading costs the same as building.
 	--- For "warship": min(warships owned, warships ever built). Returns -1 for unknown kinds.
+	--- Defense post 50K a post up to 250K, SAM 1.5M then 3M: upstream's (our 2026-12-03 40K / 1.35M went
+	--- back on 2026-12-04). Ours: Barracks 100K doubling to 1M, Bank 150K doubling to 1M (each its own
+	--- count, like a City's).
 	function Rules.build_cost(kind_name: string, owned_count: number): number
 		local n = math.max(owned_count, 0)
 		if kind_name == "city" or kind_name == "port" or kind_name == "factory" then
 			return math.min(1000000, 125000 * 2 ^ math.min(n, 4))
+		elseif kind_name == "barracks" then
+			return math.min(1000000, 100000 * 2 ^ math.min(n, 4))
+		elseif kind_name == "bank" then
+			return math.min(1000000, 150000 * 2 ^ math.min(n, 3))
 		elseif kind_name == "defense" then
 			return math.min(250000, 50000 * (n + 1))
 		elseif kind_name == "sam" then
@@ -269,6 +328,9 @@ local function build(K_LIN: number): any
 			return math.min(1500000, 500000 * (n + 1))
 		elseif kind_name == "railgun" then
 			return math.min(7500000, 2500000 * (n + 1))
+		elseif kind_name == "fortress" then
+			-- (agent N, round 5: the campaign's Fortress, 600K then +300K a fortress up to 1.5M)
+			return math.min(1500000, 600000 + 300000 * n)
 		end
 		return -1
 	end
@@ -452,10 +514,20 @@ local function build(K_LIN: number): any
 	--- Gold the next `kind_name` (structure, level or warship) costs `id` right now (nukes:
 	--- nuke_cost with the match's MIRV count).
 	function Rules.cost_of(state: any, id: number, kind_name: string): number
-		if Defs.nuke_kind_from_name(kind_name) >= 0 then
-			return Rules.nuke_cost(kind_name, state.mirvs_launched)
+		-- (round 5, agent N) the Commandos order: one flat price (SimArsenal.commandos), no card discount
+		if kind_name == "commandos" then
+			return Rules.COMMANDO_COST
 		end
-		return Rules.build_cost(kind_name, Rules.cost_count_of(state, id, kind_name))
+		local cost = if Defs.nuke_kind_from_name(kind_name) >= 0
+			then Rules.nuke_cost(kind_name, state.mirvs_launched)
+			else Rules.build_cost(kind_name, Rules.cost_count_of(state, id, kind_name))
+		-- (ours, round 5: the owner's war cards, a mirror's GameState.cards: a free one, a discount)
+		local cards = state.cards
+		local rec = if type(cards) == "table" then cards[id] else nil
+		if rec ~= nil and cost > 0 then
+			return WarCards.price(rec, kind_name, cost, state.tick or 0)
+		end
+		return cost
 	end
 
 	--- Build preview on client data, using exactly the Sim's algorithm (place_site). Returns
@@ -598,8 +670,11 @@ local function build(K_LIN: number): any
 	-- ---------------------------------------------------------------------------------------------
 	--- terrainAttackBase by our terrain code (ocean, lake, plains, highland, mountain, tundra, icecap):
 	--- mag (bloodiness) and tileCost (slowness). Tundra uses the highland numbers.
-	Rules.ATTACK_MAG = f32t({ 80.0, 80.0, 80.0, 100.0, 120.0, 100.0, 80.0 })
-	Rules.ATTACK_TILE_COST = f32t({ 16.5, 16.5, 16.5, 20.0, 25.0, 20.0, 16.5 })
+	--- OURS (2026-12-04 balance, "rugged ground"): hills and mountains are harder to take than upstream's
+	--- (highland / tundra 100 / 20 -> 110 / 22, mountain 120 / 25 -> 150 / 30); plains unchanged, so early
+	--- expansion is upstream's and ranges become natural walls.
+	Rules.ATTACK_MAG = f32t({ 80.0, 80.0, 80.0, 110.0, 150.0, 110.0, 80.0 })
+	Rules.ATTACK_TILE_COST = f32t({ 16.5, 16.5, 16.5, 22.0, 30.0, 22.0, 16.5 })
 	--- Attack-front priority terrain magnitude (plains 1 / highland 1.5 / mountain 2).
 	Rules.PRIORITY_MAG = f32t({ 1.0, 1.0, 1.0, 1.5, 2.0, 1.5, 1.0 })
 	Rules.LARGE_TERRITORY_MIDPOINT = 300000.0
@@ -651,6 +726,30 @@ local function build(K_LIN: number): any
 	function Rules.fallout_modifier(fallout_ratio: number): number
 		return 5.0 - clampi(fallout_ratio, 0.0, 1.0) * 2.0
 	end
+
+	-- OURS (2026-12-05, agent U): fallout in three stages per blast (Core/SimFallout). Upstream's
+	-- fallout stayed until someone conquered it; ours burns, cools to ash, then heals.
+	--- HOT: for this long after the blast nothing takes the zone (no attack, expansion, landing or drop;
+	--- attacks already running skip it).
+	Rules.FALLOUT_HOT_TICKS = 200
+	--- HEAL: from this long after the blast the ash heals from the blast's rim inward, back to blank free
+	--- land (it counts toward the win share again); the rim moves one full-size tile in this many ticks
+	--- (a Hydrogen bomb's 100-tile zone: healed 2 min later, 3.5 min after the blast).
+	Rules.FALLOUT_HEAL_TICKS = 900
+	Rules.FALLOUT_HEAL_RING_TICKS = 12 * K_LIN
+	--- the pale fringe: ash this many ticks from healing is marked F_HEAL (drawn as regrowth)
+	Rules.FALLOUT_FRINGE_TICKS = 40
+	--- tiles cooled, marked or healed a tick over every zone at most (a MIRV never costs a big tick)
+	Rules.FALLOUT_TILES_PER_TICK = 3000
+	--- SALVAGE: gold for every ash tile retaken (per full-size tile; a hot tile cannot be taken). An
+	--- Atom bomb's zone is worth about 20K, a Hydrogen bomb's about 300K.
+	Rules.FALLOUT_SALVAGE_FULL = 12.0
+	Rules.FALLOUT_SALVAGE = Rules.FALLOUT_SALVAGE_FULL * K_AREA
+	--- a person hears about the salvage gathered at most this often
+	Rules.FALLOUT_SALVAGE_MSG_TICKS = 100
+	--- the AI re-settles bordering ash once its troops fill this much above its reserve ratio (upstream:
+	--- only at its trigger ratio, about 0.2 above)
+	Rules.FALLOUT_AI_FILL = 0.05
 
 	--- attackLogic against terra nullius: troops lost per full-size tile per unit of mag (tribes / 10, others / 5).
 	function Rules.neutral_loss_per_mag(attacker_kind: number): number
@@ -724,7 +823,9 @@ local function build(K_LIN: number): any
 	--- Defense posts can shell transports / warships within 75 full-size tiles every 100 ticks;
 	--- this targeting is off by default (Sim config
 	--- "defense_posts_shoot" turns it on).
-	Rules.DEFENSE_POST_SHOOTS = false
+	--- OURS (2026-12-04 balance, "coastal guns"): on (upstream false). A post shells an enemy transport
+	--- (one shell sinks it) or warship in range every 100 ticks: coasts need a post, naval landings cost.
+	Rules.DEFENSE_POST_SHOOTS = true
 	Rules.DEFENSE_POST_SHELL_TICKS = 100
 	Rules.DEFENSE_POST_TARGET_FULL = 75.0
 	--- Build-click snap radius (the build search radius), for the UI.
@@ -782,16 +883,20 @@ local function build(K_LIN: number): any
 	-- Nukes (index = Defs.N_*; nukeMagnitudes, nukeSpeed, nukeDeathFactor, costs,
 	-- nukeAllianceBreakThreshold, MIRV warheads)
 	-- ---------------------------------------------------------------------------------------------
-	--- Atom 750k, hydrogen 5M, MIRV 25M (+15M per MIRV launched in the match; see nuke_cost()).
+	--- Atom 750k, hydrogen 5M, MIRV 25M (+15M per MIRV launched in the match; see nuke_cost()):
+	--- upstream's (our 2026-12-03 650k / 4.5M went back on 2026-12-04).
 	--- (Arsenal: mega 2.5M, scattershot 3.75M; a shell, an air strike and a railgun slug are free —
-	--- their battery, airfield or railgun is the price.)
-	Rules.NUKE_COST = zt({ 750000, 5000000, 25000000, 0, 2500000, 3750000, 0, 0, 0 })
+	--- their battery, airfield or railgun is the price.) (Round 5: EMP 1.5M, Eraser 5M, orbital laser
+	--- 1.5M, paratroopers 250K.)
+	Rules.NUKE_COST = zt({ 750000, 5000000, 25000000, 0, 2500000, 3750000, 0, 0, 0, 1500000, 5000000, 1500000, 250000 })
 	Rules.MIRV_COST_STEP = 15000000
 	--- nukeMagnitudes (full-size tiles): atom 12/30, hydrogen 80/100, warhead 12/18 (inner / outer).
 	--- (Arsenal: mega = twice an atom bomb's radii, four times its ground; scattershot's own crater is
 	--- an atom bomb's; a shell, an air strike and a slug have one blast disc and take no land.)
-	Rules.NUKE_INNER_FULL = f32t({ 12.0, 80.0, 0.0, 12.0, 24.0, 12.0, 0.0, 0.0, 0.0 })
-	Rules.NUKE_OUTER_FULL = f32t({ 30.0, 100.0, 0.0, 18.0, 60.0, 30.0, 1.5, 15.0, 5.0 })
+	--- (Round 5: an EMP's reach 50, the Eraser's disc 60, the orbital laser's 14, the paratroopers'
+	--- pocket 4.)
+	Rules.NUKE_INNER_FULL = f32t({ 12.0, 80.0, 0.0, 12.0, 24.0, 12.0, 0.0, 0.0, 0.0, 0.0, 60.0, 14.0, 0.0 })
+	Rules.NUKE_OUTER_FULL = f32t({ 30.0, 100.0, 0.0, 18.0, 60.0, 30.0, 1.5, 15.0, 5.0, 50.0, 60.0, 14.0, 4.0 })
 	--- Outer blast radius in our tiles (UI displays trunc(NUKE_RADIUS[kind])).
 	Rules.NUKE_RADIUS = f32t({
 		30.0 / K_LIN,
@@ -803,17 +908,22 @@ local function build(K_LIN: number): any
 		1.5 / K_LIN,
 		15.0 / K_LIN,
 		5.0 / K_LIN,
+		50.0 / K_LIN,
+		60.0 / K_LIN,
+		14.0 / K_LIN,
+		4.0 / K_LIN,
 	})
 	--- SAMs always hit what they can reach; the MIRV carrier itself can't be intercepted (nor can a
-	--- shell, an air strike or a slug).
-	Rules.NUKE_INTERCEPT_P = f32t({ 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0 })
+	--- shell, an air strike or a slug; an EMP and an Eraser can be, an orbital laser and a drop can't).
+	Rules.NUKE_INTERCEPT_P = f32t({ 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0 })
 	--- defaultSamMissileSpeed 12 full-size tiles/tick (manhattan time to reach); a bomb or warhead can be
 	--- targeted only within defaultNukeTargetableRange (150 full-size tiles) of its target or of its launch point.
 	Rules.SAM_MISSILE_SPEED_FULL = 12.0
 	Rules.NUKE_TARGETABLE_FULL = 150.0
 	--- nukeSpeed (full-size tiles per tick): atom / hydrogen 10, MIRV 15, warhead 22.
-	--- (Arsenal: mega / scattershot 10 like the bombs; shell 6, air strike 8, slug 80.)
-	Rules.NUKE_SPEED_FULL = f32t({ 10.0, 10.0, 15.0, 22.0, 10.0, 10.0, 6.0, 8.0, 80.0 })
+	--- (Arsenal: mega / scattershot 10 like the bombs; shell 6, air strike 8, slug 80; EMP / Eraser
+	--- 10; an orbital laser charges 2 s (it drops ORBITAL_DROP_FULL at 3), paratroopers fly at 8.)
+	Rules.NUKE_SPEED_FULL = f32t({ 10.0, 10.0, 15.0, 22.0, 10.0, 10.0, 6.0, 8.0, 80.0, 10.0, 10.0, 3.0, 8.0 })
 	--- MIRV: 350 warheads within 1500 full-size tiles of the aim, on the target's land.
 	Rules.MIRV_WARHEADS = 350
 	Rules.MIRV_SPREAD = trunc(1500.0 / K_LIN)
@@ -921,7 +1031,7 @@ local function build(K_LIN: number): any
 	-- ---------------------------------------------------------------------------------------------
 	--- Munitions that fly a straight line (a shell, a bomber's run, a railgun slug); the others fly
 	--- the nuke arc (nuke_arc).
-	Rules.NUKE_FLAT = zt({ false, false, false, false, false, false, true, true, true })
+	Rules.NUKE_FLAT = zt({ false, false, false, false, false, false, true, true, true, false, false, true, true })
 	--- The structure a munition leaves from (Defs.S_*): bombs a silo, an air strike an airfield, a slug
 	--- a railgun. (Shells are fired by the battery itself; warheads come off a MIRV or a scattershot.)
 	Rules.NUKE_LAUNCHER = zt({
@@ -934,11 +1044,15 @@ local function build(K_LIN: number): any
 		Defs.S_ARTILLERY,
 		Defs.S_AIRFIELD,
 		Defs.S_RAILGUN,
+		Defs.S_SILO,
+		Defs.S_SILO,
+		-1,
+		-1,
 	})
 	--- A structure that fires reloads for this long per shot (index Defs.S_*; 0: it doesn't fire).
 	--- SAMCooldown / SiloCooldown 90; an airfield rearms for 30 s, a railgun reloads for 25 s. A battery
 	--- rolls its own gap per shot (ARTILLERY_GAP_*).
-	Rules.RELOAD_TICKS = zt({ 0, 0, 0, 0, 90, 90, 0, 300, 250 })
+	Rules.RELOAD_TICKS = zt({ 0, 0, 0, 0, 90, 90, 0, 300, 250, 0, 0, 0 })
 	--- What the Rapid Reload unlock makes of every reload of its owner's.
 	Rules.RAPID_RELOAD_MULT = 0.5
 	--- Artillery: a battery shells whatever isn't its owner's or an ally's within 45 tiles, every 4 to
@@ -963,10 +1077,10 @@ local function build(K_LIN: number): any
 	Rules.SLUG_KILL_PER_TILE = 150.0
 	Rules.SLUG_KILL_FRAC = 0.04
 	--- Damage a munition does to each structure in its disc (index Defs.N_*).
-	Rules.STRIKE_DAMAGE = zt({ 0, 0, 0, 0, 0, 0, 150, 600, 1000 })
+	Rules.STRIKE_DAMAGE = zt({ 0, 0, 0, 0, 0, 0, 150, 600, 1000, 0, 0, 0, 0 })
 	--- Health of a structure (index Defs.S_*), only ever lowered by a shell, an air strike or a slug:
 	--- at 0 it loses a level and is whole again, or is destroyed at level 1.
-	Rules.STRUCT_HP = zt({ 1000, 1000, 1000, 600, 1000, 1000, 600, 800, 1000 })
+	Rules.STRUCT_HP = zt({ 1000, 1000, 1000, 600, 1000, 1000, 600, 800, 1000, 1000, 1000, 2000 })
 	--- Scattershot: 4 to 6 warheads come down 28 to 46 tiles around the aim point.
 	Rules.SCATTER_MIN = 4
 	Rules.SCATTER_MAX = 6
@@ -976,9 +1090,55 @@ local function build(K_LIN: number): any
 	Rules.REINFORCE_COST = 100000.0
 	Rules.REINFORCE_FRACTION = 0.20
 	Rules.REINFORCE_COOLDOWN_TICKS = 300
+	-- Round 5 (agent N): six more units. Shop: paratroopers, EMP, orbital laser; campaign rewards:
+	-- Fortress (Act I), Commandos (Act II), Eraser (the whole campaign). Each call / munition has its
+	-- own cooldown per player on top of its gold (ARSENAL_COOLDOWN, ticks, by Data/Arsenal key).
+	Rules.ARSENAL_COOLDOWN = {
+		paratroopers = 450,
+		emp = 600,
+		orbital = 900,
+		commandos = 900,
+		eraser = 1800,
+	}
+	--- EMP: enemy buildings within 50 tiles (not cities) stop working for 45 s: no income, trade,
+	--- trucks, defense, SAM, silo or battery. They start again on their own.
+	Rules.EMP_TICKS = 450
+	--- Eraser: every tile of the 60-tile disc that isn't the launcher's or an ally's goes back to
+	--- blank land (no owner, no fallout: old fallout there is cleared); the armies lose troops in
+	--- step with the land they lose; buildings and units there are destroyed.
+	--- Orbital laser: a 14-tile disc of enemy land burns back to blank land (no fallout), buildings
+	--- and units there are destroyed. Anywhere on the map, SAMs can't stop it; it charges for 2 s.
+	Rules.ORBITAL_DROP_FULL = 60.0
+	--- Paratroopers: a quarter of the troops at home jump on a land tile up to 100 tiles from the
+	--- player's land (over sea too), take a 4-tile pocket of the land they drop on and attack from it.
+	Rules.PARA_RANGE_FULL = 100.0
+	Rules.PARA_SHARE = 0.25
+	--- Commandos: 300K gold readies them for 60 s; the next attack started on a player in that time
+	--- fights as if it had twice its troops (half the losses) for its first 30 s.
+	Rules.COMMANDO_COST = 300000.0
+	Rules.COMMANDO_ARM_TICKS = 600
+	Rules.COMMANDO_ELITE_TICKS = 300
+	Rules.COMMANDO_POWER = 2.0
+	--- Fortress: a super defense post. Covers 50 tiles (a post 30); on top of a post's x5 losses and
+	--- x3 time, attackers lose twice as much again and are 1.5 times slower (x10, x4.5).
+	Rules.FORTRESS_RANGE_FULL = 50.0
+	Rules.FORTRESS_MAG_EXTRA = 2.0
+	Rules.FORTRESS_COST_EXTRA = 1.5
 
 	function Rules.artillery_range(): number
 		return 45.0 / K_LIN
+	end
+
+	--- Fortress cover radius, paratrooper reach from the player's land, the orbital laser's drop
+	--- height (its flight: straight down onto the aim) in OUR tiles.
+	function Rules.fortress_range(): number
+		return 50.0 / K_LIN
+	end
+	function Rules.para_range(): number
+		return 100.0 / K_LIN
+	end
+	function Rules.orbital_drop(): number
+		return 60.0 / K_LIN
 	end
 
 	--- Reach of the structure a munition leaves from, in OUR tiles (0: no limit).
@@ -1063,6 +1223,7 @@ local function build(K_LIN: number): any
 	--- No AI attacks a human before this many ticks after PLAYING starts. Each AI adds its own
 	--- random delay (0..HUMAN_GRACE_JITTER) plus HUMAN_GRACE_PER_TILE per tile of distance beyond
 	--- HUMAN_GRACE_NEAR tiles, so wars trickle in instead of starting on one tick.
+	--- 300 / 180 / 120 s, upstream's (our 2026-12-03 330 / 200 / 132 s went back on 2026-12-04).
 	Rules.HUMAN_GRACE_TICKS = zt({ 3000, 1800, 1200 })
 	Rules.HUMAN_GRACE_JITTER = 900
 	Rules.HUMAN_GRACE_NEAR = 40

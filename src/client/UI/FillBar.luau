@@ -123,7 +123,8 @@ function FillBar._redraw(self)
 	local h = self.bar_height
 	local y = (self.size.Y - h) * 0.5
 	local w = self.size.X
-	local r = h * 0.5
+	-- (this fork) the console's square-cut bars
+	local r = math.min(h * 0.5, 1.5)
 	set_rect(self._track, 0, y, w, h)
 	self._track_c.CornerRadius = UDim.new(0, math.floor(math.min(r, h * 0.5) * s + 0.5))
 	self._track.BackgroundColor3 = UITheme.color3(self.track_color)

@@ -19,7 +19,7 @@
 --   header   the title, one line of what this is, the Stars balance, close.
 -- It opens on the item it was asked for, else the first one the player's Stars can unlock, else the
 -- first one they don't have. An unlock (Session.unlocked, however it was bought) flashes its item.
--- It closes from its close button or a press outside the window, never from a press on the window.
+-- It closes from its close button only (this fork: a press outside the window does nothing).
 -- Signals: closed.
 local UITheme = require("./UITheme")
 local W = require("./Widgets")
@@ -55,11 +55,15 @@ local Arsenal = W.class(W.Control)
 
 --- The list's groups, in order: a heading and the kinds in it.
 Arsenal.GROUPS = {
-	{ "NUKES", { nuke = true } },
-	{ "ARMY", { call = true, structure = true } },
-	{ "BOOSTS", { boost = true } },
+	{ "Nukes", { nuke = true } },
+	{ "Army", { call = true, structure = true, strike = true } },
+	{ "Boosts", { boost = true } },
 }
-Arsenal.KIND_TAGS = { structure = "BUILDING", nuke = "NUKE", call = "ORDER", boost = "BOOST" }
+--- (this fork) the Buy button's top sheen (off: the console's buttons are flat)
+Arsenal.BUY_SHEEN = false
+Arsenal.KIND_TAGS = { structure = "Building", nuke = "Nuke", call = "Order", strike = "Strike", boost = "Boost" }
+--- (round 5) a campaign reward's row label until it is earned, by its mission
+Arsenal.CAMPAIGN_ROW = { m03 = "Act I", m07 = "Act II", m10 = "Act III" }
 --- Under the title.
 Arsenal.SUBTITLE = "Unlock once, keep it forever. Earn Stars by playing matches."
 --- Logical px: the list's width, a row's height, the item's width and its preview's height (desktop);
@@ -70,6 +74,18 @@ Arsenal.ROW_H = 46
 Arsenal.ROW_H_PHONE = 38
 Arsenal.DETAIL_W = 470
 Arsenal.PREVIEW_H = 228
+--- (round 7, the owner: "ARSENAL/SHOP is way too long just make stuff scrolling frames instead of it
+--- being this long") The window is as tall as ONE item needs, never as tall as the list: the list
+--- scrolls inside it. The item's words and buttons (title, chips, the sentence, BUY NOW, the Stars way,
+--- a note) take this much under the preview (desktop) or beside it (phones), logical px.
+Arsenal.WORDS_H = 244
+Arsenal.WORDS_H_PHONE = 210
+--- a phone's item pane at most (the preview beside the words is this tall)
+Arsenal.PHONE_H = 260
+--- a short screen: the preview gives up height down to this, then the item pane scrolls too
+Arsenal.PREVIEW_MIN = 136
+--- the body's least height, however short the screen (below it the list and the item both scroll)
+Arsenal.BODY_MIN = 120
 --- "PRESS AGAIN" stands this long before the Stars button goes back to its price.
 Arsenal.CONFIRM_S = 3.0
 --- A purchase whose answer never comes gives up after this long (it is still saved on the server).
@@ -77,28 +93,45 @@ Arsenal.WAIT_S = 30.0
 --- A note under the buttons stays this long.
 Arsenal.NOTE_S = 4.0
 
-local FONT_H = Font.fromId(12187365977, Enum.FontWeight.Heavy)
-local FONT_B = Font.fromId(12187365977, Enum.FontWeight.Bold)
-local FONT_M = Font.fromId(12187365977, Enum.FontWeight.Medium)
+local FONT_H = UITheme.display(900)
+local FONT_B = UITheme.display(700)
+local FONT_M = UITheme.font(500)
 local GOLD = Color3.fromRGB(255, 200, 61)
 local GOLD_DARK = Color3.fromRGB(64, 40, 4)
--- BUY NOW: its face's gradient (top, bottom; brighter under the pointer), its lip, the ink of its price
-local GREEN_TOP = Color3.fromRGB(86, 216, 130)
-local GREEN_BOTTOM = Color3.fromRGB(34, 166, 90)
-local GREEN_TOP_HI = Color3.fromRGB(108, 234, 150)
-local GREEN_BOTTOM_HI = Color3.fromRGB(46, 186, 106)
-local GREEN_LIP = Color3.fromRGB(18, 108, 56)
-local GREEN_INK = Color3.fromRGB(12, 82, 42)
-local OWNED_GREEN = Color3.fromRGB(110, 230, 155)
+-- BUY NOW: its face's gradient (top, bottom; brighter under the pointer), its edge, the ink of its
+-- text and price. (this fork) The console's signal cyan, flat, like every primary button (was green).
+-- (this fork, 2026-12-04) the console's own values; another style preset (UITheme.apply_style) takes
+-- them from its tokens instead
+local CONSOLE = UITheme.style_id == "console"
+local function tok(console: Color3, other: any): Color3
+	return if CONSOLE then console else UITheme.color3(other)
+end
+local GREEN_TOP = tok(Color3.fromRGB(40, 220, 236), UITheme.lerp(UITheme.AMBER, UITheme.AMBER_HI, 0.2))
+local GREEN_BOTTOM = tok(Color3.fromRGB(22, 200, 218), UITheme.AMBER)
+local GREEN_TOP_HI = tok(Color3.fromRGB(104, 236, 246), UITheme.AMBER_HI)
+local GREEN_BOTTOM_HI = tok(Color3.fromRGB(44, 216, 232), UITheme.lerp(UITheme.AMBER, UITheme.AMBER_HI, 0.35))
+local GREEN_LIP = tok(Color3.fromRGB(110, 234, 245), UITheme.AMBER_HI)
+local GREEN_INK = tok(Color3.fromRGB(2, 22, 27), UITheme.INK)
+local OWNED_GREEN = tok(Color3.fromRGB(110, 230, 155), UITheme.GREEN)
 local WHITE = Color3.new(1, 1, 1)
-local MUTED = Color3.fromRGB(170, 182, 211)
-local ROW = Color3.fromRGB(24, 33, 58)
-local ROW_ON = Color3.fromRGB(38, 53, 90)
-local CHIP = Color3.fromRGB(38, 53, 90)
-local BAR_OFF = Color3.fromRGB(44, 58, 94)
-local BAR_LIP = Color3.fromRGB(28, 38, 64)
+--- text on the window (white on the console's dark)
+local TXT = tok(WHITE, UITheme.TEXT)
+local MUTED = tok(Color3.fromRGB(160, 178, 190), UITheme.TEXT_2)
+-- (rows, chips and bars: upstream's navy 24 33 58 / 38 53 90 / 44 58 94 / 28 38 64; this fork's console slate)
+local ROW = tok(Color3.fromRGB(22, 30, 38), UITheme.lerp(UITheme.RAISED, UITheme.color3(UITheme.GLASS_SOLID), 0.35))
+local ROW_ON = tok(Color3.fromRGB(34, 47, 59), UITheme.RAISED_HI)
+local CHIP = tok(Color3.fromRGB(32, 44, 56), UITheme.RAISED)
+local BAR_OFF = tok(Color3.fromRGB(34, 46, 58), UITheme.RAISED_HI)
+local BAR_LIP = tok(Color3.fromRGB(60, 80, 96), UITheme.lerp(UITheme.RAISED_HI, UITheme.TEXT_3, 0.4))
 --- the dark a preview's ground fades into
-local NIGHT = Color3.fromRGB(8, 12, 26)
+local NIGHT = tok(Color3.fromRGB(6, 10, 14), UITheme.lerp(UITheme.color3(UITheme.GLASS_SOLID), UITheme.BLACK, 0.3))
+local PLAIN = tok(Color3.fromRGB(214, 222, 240), UITheme.lerp(UITheme.TEXT, UITheme.TEXT_2, 0.3))
+--- the price pill on BUY NOW (dark under white figures)
+local PILL = tok(Color3.fromRGB(2, 22, 27), UITheme.lerp(UITheme.AMBER_LO, UITheme.BLACK, 0.55))
+--- a preset with lipped buttons (UITheme.BUTTON.lip) paints the Buy bar's lip, darker than its face
+local SHOW_LIP = (UITheme.BUTTON.lip or 0) > 0
+local LIP_ON = UITheme.lerp(UITheme.AMBER, UITheme.BLACK, UITheme.BUTTON.lip_k or 0.45)
+local LIP_OFF = UITheme.lerp(UITheme.RAISED_HI, UITheme.BLACK, UITheme.BUTTON.lip_k or 0.45)
 local ROBUX = "rbxasset://textures/ui/common/robux@3x.png"
 
 local function c3(hex: number): Color3
@@ -107,6 +140,7 @@ end
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -155,7 +189,7 @@ function Arsenal.pick(inv: any, focus: string?): string
 		end
 	end
 	for _, it in Catalog.ITEMS do
-		if not unlocks[it.key] then
+		if not unlocks[it.key] and it.campaign == nil then
 			return it.key
 		end
 	end
@@ -193,17 +227,15 @@ function Arsenal.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.8))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.8))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too: only one outside it closes)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(20.0, 16.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.97))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.97))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(12)
 	self._v = v
@@ -216,7 +248,7 @@ function Arsenal.new(c: any)
 	local tv = UITheme.vbox(0)
 	tv.size_flags_horizontal = W.EXPAND_FILL
 	tv.size_flags_vertical = W.SHRINK_CENTER
-	local title = UITheme.label("ARSENAL", 20, 800, UITheme.TEXT, 3)
+	local title = UITheme.label("Arsenal", 20, 800, UITheme.TEXT, 1)
 	tv:add_child(title)
 	self._sub = UITheme.label(Arsenal.SUBTITLE, 12, 500, UITheme.TEXT_2)
 	tv:add_child(self._sub)
@@ -234,13 +266,8 @@ function Arsenal.new(c: any)
 	bal:add_child(bh)
 	self._balance_pill = bal
 	head:add_child(bal)
-	local close = W.Button.new("", "GhostButton")
-	close:set_icon("close")
-	close.expand_icon = true
-	close:set_min_size(Vector2.new(34, 34))
-	close:add_theme_constant_override("icon_max_width", 13)
-	close:add_theme_stylebox_override("normal", UITheme.empty_box(8, 8))
-	close:add_theme_stylebox_override("hover", UITheme.flat(UITheme.FILL, 8, UITheme.CLEAR, 0, 8, 8))
+	-- (this fork) the console close control every window has
+	local close = UITheme.close_button(34.0)
 	close.size_flags_vertical = W.SHRINK_CENTER
 	close.pressed:Connect(function()
 		self:close()
@@ -259,10 +286,10 @@ function Arsenal.new(c: any)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Size = UDim2.fromScale(1, 1),
-		ScrollBarThickness = 4,
+		ScrollBarThickness = 5,
 		ScrollBarImageColor3 = WHITE,
-		ScrollBarImageTransparency = 0.6,
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarImageTransparency = 0.45,
+		AutomaticCanvasSize = Enum.AutomaticSize.None,
 		CanvasSize = UDim2.new(0, 0, 0, 0),
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ZIndex = 40,
@@ -316,6 +343,15 @@ function Arsenal._report(self, kind: string, a: any?, b: any?)
 	end
 end
 
+--- Does the player have item `key`? (bought, or a campaign reward earned: Session.has_unlock)
+function Arsenal._owns(self, key: string): boolean
+	local s = self.ctx.session
+	if s ~= nil and type(s.has_unlock) == "function" then
+		return s:has_unlock(key)
+	end
+	return self:_inv().unlocks[key] == true
+end
+
 --- The Robux price of `it` (Roblox's own once it answered), or nil while its product doesn't exist.
 function Arsenal._robux(_self, it: any): number?
 	local p = Products[it.product]
@@ -340,8 +376,12 @@ function Arsenal._build_list(self)
 	local compact = self.ctx.compact
 	local rh = (if compact then Arsenal.ROW_H_PHONE else Arsenal.ROW_H) * u
 	local order = 0
+	-- (round 7) where each row starts in the list (px), to scroll the item shown into view
+	self._row_y = {}
+	local y = 2
 	for _, g in Arsenal.GROUPS do
 		order += 1
+		y += math.floor(18 * u) + 4
 		new("TextLabel", {
 			Name = "Group",
 			BackgroundTransparency = 1,
@@ -358,8 +398,30 @@ function Arsenal._build_list(self)
 			if g[2][it.kind] then
 				order += 1
 				self._rows[it.key] = self:_row(it, order, rh, u)
+				self._row_y[it.key] = y
+				y += rh + 4
 			end
 		end
+	end
+	-- (its canvas set here, not by AutomaticCanvasSize: _scroll_to may run before Roblox lays it out)
+	self._list.CanvasSize = UDim2.fromOffset(0, y + 2)
+end
+
+--- (round 7) Scrolls the list so item `key`'s row shows (the window opens on an item far down: a
+--- locked unit pressed in a match, a booster from an offer).
+function Arsenal._scroll_to(self, key: string?)
+	local y = if key ~= nil and self._row_y ~= nil then self._row_y[key] else nil
+	if y == nil then
+		return
+	end
+	local u = UITheme.scale
+	-- (the list is as tall as the body: apply_layout's height, not AbsoluteWindowSize, which lags a frame)
+	local view = (self._detail_view or 400) * u
+	local rh = (if self.ctx.compact then Arsenal.ROW_H_PHONE else Arsenal.ROW_H) * u
+	local top = self._list.CanvasPosition.Y
+	if y < top or y + rh > top + view then
+		-- (the row a third of the way down, its group's heading in sight above it)
+		self._list.CanvasPosition = Vector2.new(0, math.max(0, y - view / 3))
 	end
 end
 
@@ -375,7 +437,7 @@ function Arsenal._row(self, it: any, order: number, rh: number, u: number): any
 		Size = UDim2.new(1, 0, 0, rh),
 		ZIndex = 41,
 	}, self._list)
-	new("UICorner", { CornerRadius = UDim.new(0, 10 * u) }, b)
+	new("UICorner", { CornerRadius = UDim.new(0, 4 * u) }, b)
 	local stroke = new("UIStroke", {
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		Color = GOLD,
@@ -393,7 +455,7 @@ function Arsenal._row(self, it: any, order: number, rh: number, u: number): any
 		Size = UDim2.fromOffset(th, th),
 		ZIndex = 42,
 	}, b)
-	new("UICorner", { CornerRadius = UDim.new(0, 8 * u) }, tile)
+	new("UICorner", { CornerRadius = UDim.new(0, 3 * u) }, tile)
 	local shot = if type(Art.renders) == "table" then Art.renders[it.key] else nil
 	new("ImageLabel", {
 		Name = "Render",
@@ -414,14 +476,14 @@ function Arsenal._row(self, it: any, order: number, rh: number, u: number): any
 		Text = it.title,
 		FontFace = FONT_B,
 		TextScaled = true,
-		TextColor3 = WHITE,
+		TextColor3 = TXT,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, th + 13 * u, 0.5, 0),
-		Size = UDim2.new(1, -(th + 13 * u) - price_w - 10 * u, 0, name_fs + 2),
+		Size = UDim2.new(1, -(th + 13 * u) - price_w - 10 * u, 0, UITheme.raw_ts(name_fs, FONT_B) + 2),
 		ZIndex = 42,
 	}, b)
-	new("UITextSizeConstraint", { MaxTextSize = name_fs, MinTextSize = math.floor(name_fs * 0.7) }, name)
+	new("UITextSizeConstraint", { MaxTextSize = UITheme.raw_ts(name_fs, FONT_B), MinTextSize = math.floor(name_fs * 0.7) }, name)
 	-- what it takes: OWNED, ★ 20K, or the Robux price (right)
 	local right = new("Frame", {
 		Name = "Price",
@@ -475,10 +537,17 @@ function Arsenal._refresh_list(self)
 		local on = self._sel == key
 		r.button.BackgroundColor3 = if on then ROW_ON else ROW
 		r.stroke.Transparency = if on then 0 else 1
-		if inv.unlocks[key] then
+		if self:_owns(key) then
 			r.icon.Visible = false
-			r.text.Text = "OWNED"
+			r.text.Text = "Owned"
 			r.text.TextColor3 = OWNED_GREEN
+		elseif it.campaign ~= nil then
+			-- a campaign reward: locked until its act is won
+			r.icon.Visible = true
+			r.icon.Image = UITheme.icon("lock") or ""
+			r.icon.ImageColor3 = MUTED
+			r.text.Text = Arsenal.CAMPAIGN_ROW[it.campaign] or "Story"
+			r.text.TextColor3 = MUTED
 		elseif it.stars ~= nil and stars >= it.stars then
 			r.icon.Visible = true
 			r.icon.Image = UITheme.icon("star") or ""
@@ -489,9 +558,9 @@ function Arsenal._refresh_list(self)
 			local price = self:_robux(it)
 			r.icon.Visible = price ~= nil
 			r.icon.Image = ROBUX
-			r.icon.ImageColor3 = WHITE
-			r.text.Text = if price ~= nil then Arsenal.commas(price) else "SOON"
-			r.text.TextColor3 = WHITE
+			r.icon.ImageColor3 = TXT
+			r.text.Text = if price ~= nil then Arsenal.commas(price) else "Soon"
+			r.text.TextColor3 = TXT
 		end
 	end
 end
@@ -500,15 +569,18 @@ end
 -- The item
 -- ---------------------------------------------------------------------------------------------
 
---- The item's area in logical px for this layout: its width, its height, whether the preview sits
---- beside the words (phones) and the preview's size.
+--- The item's area in logical px for this layout: its width, its content's height (more than the pane
+--- shows when a short screen makes the pane scroll), whether the preview sits beside the words
+--- (phones) and the preview's size. (round 7) A short screen takes the preview's height first
+--- (down to PREVIEW_MIN), then the pane scrolls.
 function Arsenal._detail_geometry(self): (number, number, boolean, Vector2)
-	local size = self._detail_size or Vector2.new(Arsenal.DETAIL_W, Arsenal.PREVIEW_H + 250)
-	local side = self.ctx.compact
-	local pv = if side
-		then Vector2.new(math.floor(math.min(size.X * 0.42, size.Y * 1.25)), size.Y)
-		else Vector2.new(size.X, Arsenal.PREVIEW_H)
-	return size.X, size.Y, side, pv
+	local size = self._detail_size or Vector2.new(Arsenal.DETAIL_W, Arsenal.PREVIEW_H + 12 + Arsenal.WORDS_H)
+	if self.ctx.compact then
+		local pv = Vector2.new(math.floor(math.min(size.X * 0.42, size.Y * 1.25)), size.Y)
+		return size.X, math.max(size.Y, Arsenal.WORDS_H_PHONE), true, pv
+	end
+	local ph = math.clamp(size.Y - 12 - Arsenal.WORDS_H, Arsenal.PREVIEW_MIN, Arsenal.PREVIEW_H)
+	return size.X, math.max(size.Y, ph + 12 + Arsenal.WORDS_H), false, Vector2.new(size.X, ph)
 end
 
 function Arsenal._build_detail(self)
@@ -516,7 +588,7 @@ function Arsenal._build_detail(self)
 		if self._detail.demo ~= nil then
 			self._detail.demo:destroy()
 		end
-		self._detail.root:Destroy()
+		self._detail.holder:Destroy()
 		self._detail = nil
 	end
 	local it = Catalog.item(self._sel or "")
@@ -526,12 +598,30 @@ function Arsenal._build_detail(self)
 	local u = UITheme.scale
 	local compact = self.ctx.compact
 	local dw, dh, side, pv = self:_detail_geometry()
+	-- (round 7) taller than the pane (a short screen): the item scrolls in it, its bar just right of
+	-- the pane, in the window's edge
+	local view_h = if self._detail_size ~= nil then self._detail_size.Y else dh
+	local scroll = nil
+	if dh > view_h + 0.5 then
+		scroll = new("ScrollingFrame", {
+			Name = "ArsenalItemScroll",
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset((dw + 10) * u, view_h * u),
+			CanvasSize = UDim2.fromOffset(0, dh * u),
+			ScrollBarThickness = 5,
+			ScrollBarImageColor3 = WHITE,
+			ScrollBarImageTransparency = 0.45,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ZIndex = 40,
+		}, self._detail_host.gui)
+	end
 	local root = new("Frame", {
 		Name = "ArsenalItem",
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(dw * u, dh * u),
 		ZIndex = 40,
-	}, self._detail_host.gui)
+	}, scroll or self._detail_host.gui)
 	-- the preview: what it does in a match (ArsenalDemo), its render a sticker in the corner
 	local pw, ph = pv.X * u, pv.Y * u
 	local ground = new("CanvasGroup", {
@@ -541,7 +631,7 @@ function Arsenal._build_detail(self)
 		Size = UDim2.fromOffset(pw, ph),
 		ZIndex = 41,
 	}, root)
-	new("UICorner", { CornerRadius = UDim.new(0, 12 * u) }, ground)
+	new("UICorner", { CornerRadius = UDim.new(0, 4 * u) }, ground)
 	local top, bottom = c3(it.color[1]), c3(it.color[2])
 	local grad = new("UIGradient", {
 		Color = ColorSequence.new(top:Lerp(NIGHT, 0.42), bottom:Lerp(NIGHT, 0.8)),
@@ -558,23 +648,63 @@ function Arsenal._build_detail(self)
 		end
 	end
 	local shot = if type(Art.renders) == "table" then Art.renders[it.key] else nil
-	local image = if shot ~= nil then shot.id else (UITheme.icon(it.icon) or "")
-	local sh = (if demo ~= nil then 0.36 else 0.8) * ph
-	local sw = if shot ~= nil then sh * shot.w / shot.h else sh * 0.6
-	local max_w = pw * (if demo ~= nil then 0.28 else 0.8)
-	if sw > max_w then
-		sh *= max_w / sw
-		sw = max_w
+	local sticker
+	if shot ~= nil then
+		local sh = (if demo ~= nil then 0.36 else 0.8) * ph
+		local sw = sh * shot.w / shot.h
+		local max_w = pw * (if demo ~= nil then 0.28 else 0.8)
+		if sw > max_w then
+			sh *= max_w / sw
+			sw = max_w
+		end
+		sticker = new("ImageLabel", {
+			Name = "Render",
+			BackgroundTransparency = 1,
+			Image = shot.id,
+			ScaleType = Enum.ScaleType.Stretch,
+			AnchorPoint = if demo ~= nil then Vector2.new(0, 0) else Vector2.new(0.5, 0.5),
+			-- (centred on the PREVIEW, not on the whole item)
+			Position = if demo ~= nil then UDim2.fromOffset(8 * u, 6 * u) else UDim2.fromOffset(pw / 2, ph / 2),
+			Size = UDim2.fromOffset(sw, sh),
+			ZIndex = 45,
+		}, root)
+	else
+		-- (round 7) No render yet (a new item before its picture is uploaded): its glyph on a round
+		-- badge in its colours. It was the bare glyph centred on the whole item, so an item with no
+		-- scene drew a big white crown over BUY NOW (the owner's screenshot of Lucky Cards).
+		local bd = math.floor(math.min((if demo ~= nil then 0.34 else 0.56) * ph, pw * 0.3))
+		sticker = new("Frame", {
+			Name = "Render",
+			BackgroundColor3 = bottom:Lerp(NIGHT, 0.5),
+			BorderSizePixel = 0,
+			AnchorPoint = if demo ~= nil then Vector2.new(0, 0) else Vector2.new(0.5, 0.5),
+			Position = if demo ~= nil then UDim2.fromOffset(8 * u, 6 * u) else UDim2.fromOffset(pw / 2, ph / 2),
+			Size = UDim2.fromOffset(bd, bd),
+			ZIndex = 45,
+		}, root)
+		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, sticker)
+		new("UIGradient", {
+			Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 150, 160)),
+			Rotation = 90,
+		}, sticker)
+		new("UIStroke", {
+			Color = top:Lerp(WHITE, 0.25),
+			Thickness = math.max(1.5, 2 * u),
+			Transparency = 0.05,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, sticker)
+		new("ImageLabel", {
+			Name = "Glyph",
+			BackgroundTransparency = 1,
+			Image = UITheme.icon(it.icon) or "",
+			ImageColor3 = top:Lerp(WHITE, 0.7),
+			ScaleType = Enum.ScaleType.Fit,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(0.58, 0.58),
+			ZIndex = 46,
+		}, sticker)
 	end
-	local sticker = new("ImageLabel", {
-		Name = "Render",
-		BackgroundTransparency = 1,
-		Image = image,
-		AnchorPoint = if demo ~= nil then Vector2.new(0, 0) else Vector2.new(0.5, 0.5),
-		Position = if demo ~= nil then UDim2.fromOffset(8 * u, 6 * u) else UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(sw, sh),
-		ZIndex = 45,
-	}, root)
 	local flash = new("Frame", {
 		Name = "Flash",
 		BackgroundColor3 = top,
@@ -583,7 +713,7 @@ function Arsenal._build_detail(self)
 		Size = UDim2.fromOffset(pw, ph),
 		ZIndex = 49,
 	}, root)
-	new("UICorner", { CornerRadius = UDim.new(0, 12 * u) }, flash)
+	new("UICorner", { CornerRadius = UDim.new(0, 4 * u) }, flash)
 	-- the words: beside the preview on phones, under it otherwise
 	local x0 = if side then pv.X + 14 else 0
 	local y0 = if side then 0 else pv.Y + 12
@@ -600,10 +730,10 @@ function Arsenal._build_detail(self)
 	new("TextLabel", {
 		Name = "Title",
 		BackgroundTransparency = 1,
-		Text = string.upper(it.title),
+		Text = UITheme.sentence(it.title),
 		FontFace = FONT_H,
 		TextSize = math.floor(name_fs * u),
-		TextColor3 = WHITE,
+		TextColor3 = TXT,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Position = UDim2.fromOffset(0, y * u),
@@ -636,16 +766,16 @@ function Arsenal._build_detail(self)
 			LayoutOrder = order,
 			ZIndex = 43,
 		}, chips)
-		new("UICorner", { CornerRadius = UDim.new(0, 6 * u) }, l)
+		new("UICorner", { CornerRadius = UDim.new(0, 2 * u) }, l)
 		new("UIPadding", { PaddingLeft = UDim.new(0, 8 * u), PaddingRight = UDim.new(0, 8 * u) }, l)
 	end
 	-- (phones: the facts only; the list's headings say what kind it is, the subtitle that it's forever)
 	if not compact then
-		chip(Arsenal.KIND_TAGS[it.kind] or "", WHITE, 1)
-		chip("FOREVER", OWNED_GREEN, 2)
+		chip(Arsenal.KIND_TAGS[it.kind] or "", TXT, 1)
+		chip("Forever", OWNED_GREEN, 2)
 	end
 	for i, f in it.facts or {} do
-		chip(string.upper(f), GOLD, 2 + i)
+		chip(UITheme.sentence(f), GOLD, 2 + i)
 	end
 	y += 28
 	-- the one sentence
@@ -657,7 +787,7 @@ function Arsenal._build_detail(self)
 		Text = it.plain or it.tagline,
 		FontFace = FONT_M,
 		TextSize = math.floor(plain_fs * u),
-		TextColor3 = Color3.fromRGB(214, 222, 240),
+		TextColor3 = PLAIN,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		TextWrapped = true,
@@ -677,6 +807,7 @@ function Arsenal._build_detail(self)
 	self._detail = {
 		key = it.key,
 		root = root,
+		holder = scroll or root,
 		demo = demo,
 		sticker = sticker,
 		flash = flash,
@@ -710,7 +841,7 @@ local function button(
 		Size = UDim2.new(1, 0, 0, h * u),
 		ZIndex = 43,
 	}, parent)
-	new("UICorner", { CornerRadius = UDim.new(0, 12 * u) }, b)
+	new("UICorner", { CornerRadius = UDim.new(0, 4 * u) }, b)
 	if stroke ~= nil then
 		new("UIStroke", { Color = stroke, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, b)
 	end
@@ -754,7 +885,7 @@ local function buy_button(
 	local on = price ~= nil
 	local lip = math.max(3, math.floor(4 * u + 0.5))
 	local hh = math.floor(h * u + 0.5)
-	local r = UDim.new(0, 12 * u)
+	local r = UDim.new(0, 3 * u)
 	local b = new("TextButton", {
 		Name = "Buy",
 		Text = "",
@@ -766,7 +897,9 @@ local function buy_button(
 	}, parent)
 	local under = new("Frame", {
 		Name = "Lip",
-		BackgroundColor3 = if on then GREEN_LIP else BAR_LIP,
+		-- (this fork) no pressable lip on the console: the space stays, unpainted
+		BackgroundTransparency = if SHOW_LIP then 0 else 1,
+		BackgroundColor3 = if SHOW_LIP then (if on then LIP_ON else LIP_OFF) elseif on then GREEN_LIP else BAR_LIP,
 		BorderSizePixel = 0,
 		Position = UDim2.fromOffset(0, lip),
 		Size = UDim2.new(1, 0, 0, hh),
@@ -792,7 +925,7 @@ local function buy_button(
 		Transparency = 0.3,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	}, face)
-	if on then
+	if on and Arsenal.BUY_SHEEN then
 		-- a sheen over its top
 		local sheen = new("Frame", {
 			Name = "Sheen",
@@ -808,22 +941,19 @@ local function buy_button(
 	local label = new("TextLabel", {
 		Name = "Label",
 		BackgroundTransparency = 1,
-		Text = if busy then "..." elseif on then "BUY NOW" else "SOON",
+		Text = if busy then "..." elseif on then "Buy now" else "Soon",
 		FontFace = FONT_H,
 		TextSize = math.floor(fs * u),
-		TextColor3 = if on then WHITE else MUTED,
+		TextColor3 = if on then GREEN_INK else MUTED,
 		TextXAlignment = if busy or not on then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
 		Position = UDim2.fromOffset(18 * u, 0),
 		Size = UDim2.new(1, -36 * u, 1, 0),
 		ZIndex = 46,
 	}, face)
-	if on then
-		new("UIStroke", { Color = GREEN_INK, Thickness = 1.5, Transparency = 0.55 }, label)
-	end
 	if on and not busy then
 		local pill = new("Frame", {
 			Name = "Price",
-			BackgroundColor3 = GREEN_INK,
+			BackgroundColor3 = PILL,
 			BackgroundTransparency = 0.3,
 			BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(1, 0.5),
@@ -832,7 +962,7 @@ local function buy_button(
 			AutomaticSize = Enum.AutomaticSize.X,
 			ZIndex = 46,
 		}, face)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, pill)
+		new("UICorner", { CornerRadius = UDim.new(0, 2 * u) }, pill)
 		new("UIPadding", { PaddingLeft = UDim.new(0, 10 * u), PaddingRight = UDim.new(0, 12 * u) }, pill)
 		new("UIListLayout", {
 			FillDirection = Enum.FillDirection.Horizontal,
@@ -929,10 +1059,10 @@ function Arsenal._build_cta(self)
 	local bh = if compact then 38 else 48
 	local sh = if compact then 30 else 36
 	local y = 0
-	if inv.unlocks[it.key] then
+	if self:_owns(it.key) then
 		local own = button(d.cta, "Owned", y, bh, u, OWNED_GREEN, OWNED_GREEN)
 		pic(own.row, UITheme.icon("check") or "", 18, OWNED_GREEN, u, 1)
-		words(own.row, "OWNED", if compact then 15 else 17, OWNED_GREEN, u, 2, bh)
+		words(own.row, "Owned", if compact then 15 else 17, OWNED_GREEN, u, 2, bh)
 		own.button.Active = false
 		y += bh + 8
 		self:_line(
@@ -941,6 +1071,17 @@ function Arsenal._build_cta(self)
 			if it.kind == "boost" then "It's always on, in every match." else "It's in your build bar in every match.",
 			MUTED
 		)
+		return
+	end
+	if it.campaign ~= nil then
+		-- (round 5) a campaign reward: never sold, won in the campaign
+		local how = Catalog.CAMPAIGN_TEXT[it.campaign] or "Play the campaign"
+		local lock = button(d.cta, "Campaign", y, bh, u, MUTED, MUTED)
+		pic(lock.row, UITheme.icon("lock") or "", 18, TXT, u, 1)
+		words(lock.row, how, if compact then 15 else 17, TXT, u, 2, bh)
+		lock.button.Active = false
+		y += bh + 8
+		self:_line(d.cta, y, "A campaign reward. Win it in the campaign: it can't be bought.", MUTED)
 		return
 	end
 	-- BUY NOW with Robux
@@ -962,11 +1103,11 @@ function Arsenal._build_cta(self)
 		if busy and pending.how == "stars" then
 			words(alt.row, "...", if compact then 12 else 14, col, u, 1, sh)
 		elseif confirm then
-			words(alt.row, "PRESS AGAIN TO SPEND", if compact then 12 else 14, col, u, 1, sh)
+			words(alt.row, "Press again to spend", if compact then 12 else 14, col, u, 1, sh)
 			pic(alt.row, UITheme.icon("star") or "", 15, col, u, 2)
 			words(alt.row, Arsenal.commas(it.stars), if compact then 12 else 14, col, u, 3, sh)
 		else
-			words(alt.row, "OR UNLOCK WITH", if compact then 12 else 14, col, u, 1, sh)
+			words(alt.row, "Or unlock with", if compact then 12 else 14, col, u, 1, sh)
 			pic(alt.row, UITheme.icon("star") or "", 15, col, u, 2)
 			words(alt.row, Arsenal.commas(it.stars), if compact then 12 else 14, col, u, 3, sh)
 		end
@@ -1022,14 +1163,14 @@ function Arsenal._build_cta(self)
 			Size = UDim2.new(1, 0, 0, 8 * u),
 			ZIndex = 43,
 		}, d.cta)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, bar)
+		new("UICorner", { CornerRadius = UDim.new(0, 1) }, bar)
 		local fill = new("Frame", {
 			BackgroundColor3 = GOLD,
 			BorderSizePixel = 0,
 			Size = UDim2.fromScale(math.clamp(stars / it.stars, 0.02, 1), 1),
 			ZIndex = 44,
 		}, bar)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, fill)
+		new("UICorner", { CornerRadius = UDim.new(0, 1) }, fill)
 		y += 16
 	end
 	-- a note about the last press
@@ -1109,7 +1250,7 @@ end
 
 function Arsenal._stars_pressed(self, it: any)
 	local inv = self:_inv()
-	if self._pending ~= nil or inv.unlocks[it.key] or it.stars == nil then
+	if self._pending ~= nil or inv.unlocks[it.key] or it.stars == nil or it.campaign ~= nil then
 		return
 	end
 	if (inv.stars or 0) < it.stars then
@@ -1142,7 +1283,7 @@ end
 function Arsenal._robux_pressed(self, it: any)
 	local inv = self:_inv()
 	local p = Products[it.product]
-	if self._pending ~= nil or inv.unlocks[it.key] then
+	if self._pending ~= nil or inv.unlocks[it.key] or it.campaign ~= nil then
 		return
 	end
 	if p == nil or p.id == 0 or not IS_ROBLOX then
@@ -1217,7 +1358,7 @@ function Arsenal._on_unlocked(self, key: string)
 	local it = Catalog.item(key)
 	self.ctx:sfx("unlock")
 	self:_select(key, false)
-	self:_say(string.upper(it.title) .. " UNLOCKED!", GOLD)
+	self:_say(UITheme.sentence(it.title) .. " unlocked!", GOLD)
 	self:_refresh()
 	local d = self._detail
 	if d ~= nil and d.key == key then
@@ -1334,28 +1475,37 @@ function Arsenal.apply_layout(self)
 	local list_w = if compact then Arsenal.LIST_W_PHONE else Arsenal.LIST_W
 	local chrome_h = if compact then 34 + 8 + 20 else 40 + 12 + 32
 	local body_h = math.floor(area.Height - chrome_h - 8)
-	-- (the list's own height: its headings and rows, with their gaps)
-	local rows = #Arsenal.GROUPS + #Catalog.ITEMS
-	local list_h = #Arsenal.GROUPS * 18
-		+ #Catalog.ITEMS * (if compact then Arsenal.ROW_H_PHONE else Arsenal.ROW_H)
-		+ (rows - 1) * 4
-		+ 6
+	-- (round 7) the body is as tall as one item needs, never as tall as the list (16 items: it ran
+	-- off the screen's foot, the owner's screenshot): the list scrolls in it, and a screen too short
+	-- for the item shrinks its preview, then scrolls it too
 	local dw, dh
 	if compact then
 		dw = math.clamp(area.Width - list_w - 14 - 40, 300, 560)
-		dh = math.clamp(body_h, 180, 260)
+		dh = math.min(Arsenal.PHONE_H, body_h)
 	else
 		dw = Arsenal.DETAIL_W
-		dh = math.clamp(body_h, 360, math.max(list_h, Arsenal.PREVIEW_H + 238))
+		dh = math.min(Arsenal.PREVIEW_H + 12 + Arsenal.WORDS_H, body_h)
 	end
-	self._detail_size = Vector2.new(dw, dh)
-	self._list_host:set_min_size(Vector2.new(list_w, dh))
-	self._detail_host:set_min_size(Vector2.new(dw, dh))
+	dh = math.max(Arsenal.BODY_MIN, math.floor(dh))
+	local function size(h: number)
+		self._detail_size = Vector2.new(dw, h)
+		self._detail_view = h
+		self._list_host:set_min_size(Vector2.new(list_w, h))
+		self._detail_host:set_min_size(Vector2.new(dw, h))
+	end
+	size(dh)
+	-- the window's real height (its head can come out taller than the guess above): never past the foot
+	local over = self._panel:get_combined_minimum_size().Y - (area.Height - 8)
+	if over > 0.5 then
+		dh = math.max(Arsenal.BODY_MIN, dh - math.ceil(over))
+		size(dh)
+	end
 	if self.is_open then
 		if self._sel == nil then
 			self._sel = Arsenal.pick(self:_inv(), self._focus)
 		end
 		self:_rebuild()
+		self:_scroll_to(self._sel)
 	end
 	local sz = self._panel:get_combined_minimum_size()
 	local p = area.Min + (Vector2.new(area.Width, area.Height) - sz) * 0.5

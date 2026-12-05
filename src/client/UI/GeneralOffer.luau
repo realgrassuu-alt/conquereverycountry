@@ -40,13 +40,12 @@ function GeneralOffer.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self:_build()
 	if IS_ROBLOX then
@@ -64,7 +63,7 @@ end
 
 function GeneralOffer._build(self)
 	self._panel = GlassPanel.new(24.0, 18.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.97))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.97))
 	self._panel:set_border(UITheme.c(UITheme.GOLD, 0.45))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(10)
@@ -72,7 +71,7 @@ function GeneralOffer._build(self)
 	self._panel:add_child(v)
 	-- head: what it is, close
 	local head = UITheme.hbox(10)
-	local cap = UITheme.caption("MONTHLY SUBSCRIPTION", 11, UITheme.GOLD)
+	local cap = UITheme.caption("Monthly subscription", 11, UITheme.GOLD)
 	cap.size_flags_horizontal = W.EXPAND_FILL
 	cap.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(cap)
@@ -96,7 +95,7 @@ function GeneralOffer._build(self)
 	local left = UITheme.vbox(10)
 	left.size_flags_vertical = W.SHRINK_CENTER
 	body:add_child(left)
-	self._title = UITheme.label("ROWORLD GENERAL", 26, 800, UITheme.GOLD, 2)
+	self._title = UITheme.label("World general", 26, 800, UITheme.GOLD, 0.5)
 	left:add_child(self._title)
 	self._sub = UITheme.label("Every perk below, every month.", 13, 500, UITheme.TEXT_2)
 	self._sub:set_autowrap(true)
@@ -126,7 +125,7 @@ function GeneralOffer._build(self)
 	self._price = UITheme.label("", 20, 800, UITheme.GOLD)
 	self._price:set_alignment(W.ALIGN_CENTER)
 	right:add_child(self._price)
-	self._buy = UITheme.button("SUBSCRIBE", "PrimaryButton", "", 48.0)
+	self._buy = UITheme.button("Subscribe", "PrimaryButton", "", 48.0)
 	self._buy.pressed:Connect(function()
 		self:_subscribe()
 	end)
@@ -297,15 +296,15 @@ function GeneralOffer.refresh(self)
 	)
 	self._price:set_visible(not on)
 	if on then
-		self._buy:set_text("YOU'RE A GENERAL")
+		self._buy:set_text("You're a general")
 		self._buy:set_disabled(true)
 		self._note:set_text("Thank you! It renews every month. Cancel any time in Roblox's settings.")
 	elseif self._waiting ~= nil then
-		self._buy:set_text("WAITING FOR ROBLOX…")
+		self._buy:set_text("Waiting for Roblox...")
 		self._buy:set_disabled(true)
 		self._note:set_text("")
 	else
-		self._buy:set_text("SUBSCRIBE")
+		self._buy:set_text("Subscribe")
 		self._buy:set_disabled(Subscription.id() == "")
 		self._note:set_text("Renews every month. Cancel any time in Roblox's settings.")
 	end

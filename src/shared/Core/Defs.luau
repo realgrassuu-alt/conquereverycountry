@@ -39,7 +39,8 @@ Defs.PHASE_SPAWN = 0
 Defs.PHASE_PLAYING = 1
 Defs.PHASE_OVER = 2
 
--- Structure kinds (value doubles as the map atlas column in row 0)
+-- Structure kinds (value doubles as the old map atlases' column; ours: Assets/MapSprites.extra holds
+-- all 11 plates, kind k at column k % 6, row k // 6)
 Defs.S_CITY = 0
 Defs.S_PORT = 1
 Defs.S_FACTORY = 2
@@ -50,8 +51,29 @@ Defs.S_SILO = 5
 Defs.S_ARTILLERY = 6
 Defs.S_AIRFIELD = 7
 Defs.S_RAILGUN = 8
-Defs.STRUCT_KIND_COUNT = 9
-Defs.STRUCT_NAMES = { [0] = "city", "port", "factory", "defense", "sam", "silo", "artillery", "airfield", "railgun" }
+-- Ours (Conquer Every Country, 2026-12-03): two structures every player has. A Barracks makes its
+-- owner's troops grow back faster, a Bank pays gold every second (Rules.barracks_boost /
+-- Rules.bank_income). Both are captured like a City.
+Defs.S_BARRACKS = 9
+Defs.S_BANK = 10
+-- (agent N, round 5) The Fortress: a campaign reward (finish Act I). A super defense post: bigger
+-- reach, attackers lose far more. Destroyed on capture like a defense post.
+Defs.S_FORTRESS = 11
+Defs.STRUCT_KIND_COUNT = 12
+Defs.STRUCT_NAMES = {
+	[0] = "city",
+	"port",
+	"factory",
+	"defense",
+	"sam",
+	"silo",
+	"artillery",
+	"airfield",
+	"railgun",
+	"barracks",
+	"bank",
+	"fortress",
+}
 Defs.STRUCT_TITLES = {
 	[0] = "City",
 	"Port",
@@ -62,7 +84,19 @@ Defs.STRUCT_TITLES = {
 	"Artillery",
 	"Airfield",
 	"Railgun",
+	"Barracks",
+	"Bank",
+	"Fortress",
 }
+
+--- True for the structures a capture destroys instead of handing them over: defense posts and the
+--- Arsenal's structures (they work only for an owner with their unlock). Cities, ports, factories,
+--- SAMs, silos, barracks and banks change hands.
+function Defs.capture_destroys(kind: number): boolean
+	return kind == Defs.S_DEFENSE
+		or (kind >= Defs.S_ARTILLERY and kind <= Defs.S_RAILGUN)
+		or kind == Defs.S_FORTRESS
+end
 
 -- Unit kinds
 Defs.U_TRANSPORT = 0
@@ -83,8 +117,28 @@ Defs.N_SCATTER = 5
 Defs.N_SHELL = 6
 Defs.N_AIRSTRIKE = 7
 Defs.N_SLUG = 8
-Defs.NUKE_KIND_COUNT = 9
-Defs.NUKE_NAMES = { [0] = "atom", "hydrogen", "mirv", "warhead", "mega", "scatter", "shell", "airstrike", "slug" }
+-- (agent N, round 5) An EMP and an Eraser leave a silo like an atom bomb (SAMs can stop them). An
+-- orbital laser and a paratrooper drop need no launcher: they come from the sky / the owner's border.
+Defs.N_EMP = 9
+Defs.N_ERASER = 10
+Defs.N_ORBITAL = 11
+Defs.N_PARA = 12
+Defs.NUKE_KIND_COUNT = 13
+Defs.NUKE_NAMES = {
+	[0] = "atom",
+	"hydrogen",
+	"mirv",
+	"warhead",
+	"mega",
+	"scatter",
+	"shell",
+	"airstrike",
+	"slug",
+	"emp",
+	"eraser",
+	"orbital",
+	"paratroopers",
+}
 Defs.NUKE_TITLES = {
 	[0] = "Atom Bomb",
 	"Hydrogen Bomb",
@@ -95,6 +149,10 @@ Defs.NUKE_TITLES = {
 	"Artillery Shell",
 	"Air Strike",
 	"Railgun Slug",
+	"EMP",
+	"Eraser",
+	"Orbital Laser",
+	"Paratroopers",
 }
 
 -- Arsenal unlocks an owner holds (Sim.o_unlock bit mask; Data/Arsenal names them). Without its bit
@@ -107,14 +165,29 @@ Defs.UNLOCK = {
 	airfield = 16,
 	railgun = 32,
 	reload2x = 64,
+	-- (agent N, round 5) shop: paratroopers, emp, orbital; campaign rewards: fortress (Act I),
+	-- commandos (Act II), eraser (the whole campaign)
+	paratroopers = 128,
+	emp = 256,
+	orbital = 512,
+	fortress = 1024,
+	commandos = 2048,
+	eraser = 4096,
 }
-Defs.UNLOCK_ALL = 127
+Defs.UNLOCK_ALL = 8191
 --- The unlock a structure kind (Defs.S_*) / a munition (Defs.N_*) needs: 0 = none.
-Defs.STRUCT_UNLOCK = { [0] = 0, 0, 0, 0, 0, 0, 8, 16, 32 }
-Defs.NUKE_UNLOCK = { [0] = 0, 0, 0, 0, 1, 2, 8, 16, 32 }
+Defs.STRUCT_UNLOCK = { [0] = 0, 0, 0, 0, 0, 0, 8, 16, 32, 0, 0, 1024 }
+Defs.NUKE_UNLOCK = { [0] = 0, 0, 0, 0, 1, 2, 8, 16, 32, 256, 4096, 512, 128 }
 
 -- Tile flags (GameState.flags / delta "flags")
 Defs.F_FALLOUT = 1
+--- (ours, 2026-12-05: fallout in three stages per blast, Core/SimFallout) HOT: a fresh blast's fallout,
+--- nothing may enter it (always with F_FALLOUT); HEAL: ash about to heal back to blank land (the
+--- pale fringe, always with F_FALLOUT). Read the bits with bit32.band, never `flags == F_FALLOUT`.
+Defs.F_HOT = 2
+Defs.F_HEAL = 4
+--- every fallout bit (a tile that stops being fallout clears all of them)
+Defs.F_FALLOUT_ALL = 7
 
 -- Unit removal reasons
 Defs.DEL_ARRIVED = 0

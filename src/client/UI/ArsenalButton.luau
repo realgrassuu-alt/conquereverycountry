@@ -18,10 +18,11 @@ ArsenalButton.PHONE_K = 0.6
 
 local GOLD = Color3.fromRGB(255, 200, 61)
 local GOLD_LIGHT = Color3.fromRGB(255, 232, 160)
-local FONT_B = Font.fromId(12187365977, Enum.FontWeight.Heavy)
+local FONT_B = UITheme.display(900)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -118,7 +119,7 @@ function ArsenalButton._build(self)
 	local pt = new("TextLabel", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		Text = "ARSENAL",
+		Text = "Arsenal",
 		FontFace = FONT_B,
 		TextColor3 = Color3.fromRGB(46, 26, 4),
 		TextScaled = true,
@@ -133,7 +134,7 @@ function ArsenalButton._build(self)
 	-- the Stars badge (top right of the shield)
 	local badge = new("Frame", {
 		Name = "Stars",
-		BackgroundColor3 = Color3.fromRGB(20, 28, 52),
+		BackgroundColor3 = Color3.fromRGB(13, 36, 62),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Visible = false,
 		ZIndex = 8,
@@ -233,7 +234,7 @@ function ArsenalButton._size_parts(self)
 	self._badge.Position = UDim2.fromOffset(s * 0.78, s * 0.12)
 	self._badge_icon.Size = UDim2.fromOffset(bh * 0.6, bh * 0.6)
 	self._badge_text.Size = UDim2.fromOffset(0, bh)
-	self._badge_text.TextSize = math.floor(bh * 0.62)
+	self._badge_text.TextSize = UITheme.raw_ts(math.floor(bh * 0.62), self._badge_text.FontFace)
 	self:_size_badge()
 	self:set_min_size(self:size_px())
 end

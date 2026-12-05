@@ -41,9 +41,9 @@ FlagShop.GRANT_WAIT_S = 30
 --- The bundle banner's height (logical px).
 FlagShop.BANNER_H = 46
 
-local FONT = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Bold)
-local FONT_H = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Heavy)
-local FONT_M = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Medium)
+local FONT = UITheme.display(700)
+local FONT_H = UITheme.display(900)
+local FONT_M = UITheme.font(500)
 local ROBUX = "rbxasset://textures/ui/common/robux@3x.png"
 local WHITE = Color3.new(1, 1, 1)
 local GOLD = Color3.fromRGB(255, 200, 61)
@@ -56,6 +56,7 @@ end
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -124,36 +125,29 @@ function FlagShop.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too: only one outside it closes)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(22.0, 18.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.96))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.96))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(10)
 	self._v = v
 	self._panel:add_child(v)
 	local head = UITheme.hbox(12)
-	local title = UITheme.label("FLAG SHOP", 20, 800, UITheme.TEXT, 3)
+	local title = UITheme.label("Flag shop", 20, 800, UITheme.TEXT, 1)
 	title.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(title)
 	self._sub = UITheme.label("New flags every day", 13, 600, UITheme.TEXT_2)
 	self._sub.size_flags_horizontal = W.EXPAND_FILL
 	self._sub.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(self._sub)
-	local close = W.Button.new("", "GhostButton")
-	close:set_icon("close")
-	close.expand_icon = true
-	close:set_min_size(Vector2.new(34, 34))
-	close:add_theme_constant_override("icon_max_width", 13)
-	close:add_theme_stylebox_override("normal", UITheme.empty_box(8, 8))
-	close:add_theme_stylebox_override("hover", UITheme.flat(UITheme.FILL, 8, UITheme.CLEAR, 0, 8, 8))
+	-- (this fork) the console close control every window has
+	local close = UITheme.close_button(34.0)
 	close.size_flags_vertical = W.SHRINK_CENTER
 	close.pressed:Connect(function()
 		self:close()
@@ -372,6 +366,7 @@ function FlagShop._section(self, order: number, title: string, color: Color3, en
 	}, row)
 	local clock = new("TextLabel", {
 		BackgroundTransparency = 1,
+		AutoLocalize = false, -- (this fork, perf) a clock: a new text every second
 		FontFace = FONT,
 		Text = "",
 		TextColor3 = MUTED,
@@ -470,7 +465,7 @@ function FlagShop._bundle(self, order: number, sid: string)
 	local title = new("TextLabel", {
 		BackgroundTransparency = 1,
 		FontFace = FONT_H,
-		Text = string.format("ALL %d %s FLAGS", of, string.upper(set.name)),
+		Text = string.format("All %d %s flags", of, set.name),
 		TextColor3 = WHITE,
 		TextSize = px(14),
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -611,7 +606,7 @@ function FlagShop._card(self, parent: Instance, key: string, pos: Vector2, size:
 	local sub = new("TextLabel", {
 		BackgroundTransparency = 1,
 		FontFace = FONT_M,
-		Text = string.upper(rar.name),
+		Text = UITheme.sentence(rar.name),
 		TextColor3 = rc,
 		TextSize = px(if hero then 12 else 10),
 		Position = UDim2.fromOffset(px(8), px(8 + fh + 9 + name_size)),
@@ -623,7 +618,7 @@ function FlagShop._card(self, parent: Instance, key: string, pos: Vector2, size:
 		local chip = new("TextLabel", {
 			BackgroundColor3 = GOLD,
 			FontFace = FONT_H,
-			Text = "FEATURED",
+			Text = "Featured",
 			TextColor3 = Color3.fromRGB(40, 24, 0),
 			TextSize = px(11),
 			Position = UDim2.fromOffset(px(14), px(14)),
@@ -659,7 +654,7 @@ function FlagShop._card(self, parent: Instance, key: string, pos: Vector2, size:
 		Padding = UDim.new(0, px(4)),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, row)
-	local text = if wearing then "WEARING" elseif owned then "WEAR" elseif pending then "..." else nil
+	local text = if wearing then "Wearing" elseif owned then "Wear" elseif pending then "..." else nil
 	local parts = { btn }
 	if text == nil then
 		local icon = new("ImageLabel", {
@@ -725,7 +720,7 @@ function FlagShop._rebuild(self)
 	local order = 0
 	for _, set in c.sets do
 		order += 1
-		self:_section(order, string.upper(set.name) .. "  ·  LIMITED", PUMPKIN, set.ends, "ENDS IN ")
+		self:_section(order, UITheme.sentence(set.name) .. "  -  limited", PUMPKIN, set.ends, "Ends in ")
 		order += 1
 		self:_bundle(order, set.id)
 		order += 1
@@ -736,7 +731,7 @@ function FlagShop._rebuild(self)
 		table.insert(keys, "shopset_" .. set.id)
 	end
 	order += 1
-	self:_section(order, "TODAY'S FLAGS", WHITE, (c.day + 1) * Shop.DAY_S, "NEW IN ")
+	self:_section(order, "Today's flags", WHITE, (c.day + 1) * Shop.DAY_S, "New in ")
 	order += 1
 	self:_grid(order, c.daily)
 	for _, k in c.daily do

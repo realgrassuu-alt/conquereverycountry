@@ -65,8 +65,17 @@ RoadLayer.Z = 6
 --- Hidden bars kept for reuse.
 RoadLayer.POOL_SPARE = 64
 --- A pan this far (px) from where the rails were last laid out moves their frame and nothing else:
---- the rails within PAN_SLACK of the screen's edges are drawn (not while zooming).
+--- the rails within PAN_SLACK of the screen's edges are drawn.
 RoadLayer.PAN_SLACK = 64
+--- (ours, perf 2026-12-04 round 6) A zoom within ZOOM_STEP of the scale the rails were laid out at
+--- writes no rail: the rails' frame has a UIScale (this scale / the layout's), and the rails in it sit
+--- where they are at the layout's scale, so places, lengths and thicknesses come out the same as
+--- laid out at this scale. Crossing a step lays them out again. (A pinch wrote the place and size of
+--- every rail on the screen every frame: 2.2 ms of a PC's frame in a late World match, ~1,150 writes.)
+--- While the zoom changes, the fade (zoomed out) is written again only when it drifted ALPHA_STEP / 2
+--- from what the rails show; once the zoom stops (a frame at the last frame's scale), exactly.
+RoadLayer.ZOOM_STEP = 1.15
+RoadLayer.ALPHA_STEP = 0.05
 
 --- A tile's rail kind, an index into KIND_ART
 local H, V, TL, TR, BL, BR = 1, 2, 3, 4, 5, 6
@@ -145,6 +154,11 @@ function RoadLayer.new(parent: Instance, view: any)
 	pan.Parent = root
 	self._pan = pan
 	self._px, self._py = 0, 0
+	--- (round 6) the rails' scale: the camera's / the layout's (`_ref_s`), written when it changed
+	local scaler = Instance.new("UIScale")
+	scaler.Parent = pan
+	self._scaler = scaler
+	self._k = 1.0
 	self.view = view
 	self._state = nil :: any
 	--- the lines (Frames) and the detailed track (ImageLabels)
@@ -159,8 +173,16 @@ function RoadLayer.new(parent: Instance, view: any)
 	--- the rails' last layout: its pass, zoom, viewport, the map's origin on the screen and how far
 	--- past the screen's edges it drew (PAN_SLACK, or 0 while zooming)
 	self._pass = 0
-	self._lay_s, self._lay_vp = -1.0, nil :: Vector2?
-	self._lay_x, self._lay_y, self._lay_slack = 0.0, 0.0, 0.0
+	self._lay_vp = nil :: Vector2?
+	--- (round 6) the layout's scale, whether it drew the detailed track, the fade it wrote, the map
+	--- rect (map units) it drew the rails of, and whether the fade is to be written again exactly
+	--- once the view stops
+	self._ref_s = -1.0
+	self._lay_detail = false
+	self._lay_a = -1.0
+	self._cover = { math.huge, math.huge, -math.huge, -math.huge }
+	self._settle = false
+	self._prev_s = -1.0
 	--- runs and pieces the last layout drew
 	self._drawn = 0
 	--- owner -> rail colour, for one pass (see colour())
@@ -173,6 +195,7 @@ function RoadLayer.bind(self: any, state: any)
 	table.clear(self._runs)
 	table.clear(self._pieces)
 	self._dirty = true
+	self._ref_s = -1.0
 end
 
 --- After a pass: the slots it did not draw (seen ~= pass) are hidden and free; the spares past
@@ -233,12 +256,17 @@ function RoadLayer.unbind(self: any)
 	end
 end
 
---- The rails' frame at the map's origin on the screen, in whole px (written when that moved).
-function RoadLayer._place(self: any, ox: number, oy: number)
+--- The rails' frame at the map's origin on the screen, in whole px, and its scale `k` (each written
+--- when it changed).
+function RoadLayer._place(self: any, ox: number, oy: number, k: number)
 	local x, y = math.round(ox), math.round(oy)
 	if x ~= self._px or y ~= self._py then
 		self._px, self._py = x, y
 		self._pan.Position = UDim2.fromOffset(x, y)
+	end
+	if k ~= self._k then
+		self._k = k
+		self._scaler.Scale = k
 	end
 end
 
@@ -412,27 +440,6 @@ local function luminance(c: Color3): number
 	return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
 end
 
---- A railroad's bbox off the screen (with margin m)?
-local function off_screen(
-	bb: any,
-	ax: number,
-	ay: number,
-	s: number,
-	cu: number,
-	cv: number,
-	vw: number,
-	vh: number,
-	m: number
-): boolean
-	return bb ~= nil
-		and (
-			ax + (bb[3] - cu) * s < -m
-			or ay + (bb[4] - cv) * s < -m
-			or ax + (bb[1] - cu) * s > vw + m
-			or ay + (bb[2] - cv) * s > vh + m
-		)
-end
-
 --- A run's or piece's colour: the land under its middle tile, looked up again when `recolor` (else
 --- kept), the border colours of the pass in `border` (owner -> colour).
 local function colour(
@@ -470,70 +477,114 @@ function RoadLayer.tick(self: any, dt: number)
 	end
 	local cam = self.view.rig
 	self._recolor -= dt
-	if not self._dirty and cam.version == self._cam_version and self._recolor > 0 then
+	local moved = cam.version ~= self._cam_version
+	if not self._dirty and not moved and self._recolor > 0 and not self._settle then
 		return
 	end
 	self._cam_version = cam.version
 	local ax, ay = cam:anchor()
 	local s, cu, cv = cam.scale, cam.cu, cam.cv
 	local vp = cam._vp
-	-- the map's origin on the screen: the rails' frame goes there; a pan that keeps within the last
-	-- layout's slack (same zoom, same viewport) moves it and nothing else
+	local vw, vh = vp.X, vp.Y
+	local k = tonumber(st.map and st.map.k_lin) or Rules.K_LIN
+	local dpr = RoadLayer.device_ratio()
+	local zoom = s / k * dpr
+	local a = math.clamp((zoom - (RoadLayer.MIN_ZOOM - RoadLayer.FADE_RANGE)) / RoadLayer.FADE_RANGE, 0, 1)
+	local detail = zoom >= RoadLayer.DETAIL_ZOOM
+	-- (a frame whose scale is the last one's: not zooming)
+	local zooming = s ~= self._prev_s
+	self._prev_s = s
+	-- (round 6) the scale the rails are laid out at: kept while the zoom stays within ZOOM_STEP of it
+	-- (on the same side of DETAIL_ZOOM, the same viewport); the frame's UIScale takes them to this one
+	local ref = self._ref_s
+	local step = RoadLayer.ZOOM_STEP
+	-- (and once the zoom stops, laid out again at this scale: then the rails are exactly what a layout
+	-- at this scale draws)
+	if
+		ref <= 0
+		or not zooming
+		or vp ~= self._lay_vp
+		or detail ~= self._lay_detail
+		or s > ref * step
+		or s < ref / step
+	then
+		ref = s
+	end
+	-- the fade: while the view moves, what the rails show until it drifts half a step away
+	local lay_a = self._lay_a
+	local a_draw = if zooming and ref == self._ref_s and math.abs(a - lay_a) < RoadLayer.ALPHA_STEP * 0.5
+		then lay_a
+		else a
+	self._settle = a_draw ~= a or ref ~= s
+	-- the map's origin on the screen: the rails' frame goes there
 	local ox, oy = ax - cu * s, ay - cv * s
-	local lay_slack = self._lay_slack
+	-- the view (map units); a view inside the rect the last layout drew moves (and scales) the frame
+	-- and nothing else
+	local u0, v0 = cu - ax / s, cv - ay / s
+	local u1, v1 = u0 + vw / s, v0 + vh / s
+	local cov = self._cover
 	if
 		not self._dirty
 		and self._recolor > 0
-		and s == self._lay_s
-		and vp == self._lay_vp
-		and math.abs(ox - self._lay_x) <= lay_slack
-		and math.abs(oy - self._lay_y) <= lay_slack
+		and ref == self._ref_s
+		and a_draw == lay_a
+		and u0 >= cov[1]
+		and v0 >= cov[2]
+		and u1 <= cov[3]
+		and v1 <= cov[4]
 	then
 		-- (no rail shown, zoomed out: not even the frame)
 		if self._drawn > 0 then
-			self:_place(ox, oy)
+			self:_place(ox, oy, s / ref)
 		end
 		return
 	end
-	self:_place(ox, oy)
-	-- (while the zoom changes every rail is written again each frame: none past the screen then)
-	local slack = if s == self._lay_s then RoadLayer.PAN_SLACK else 0
+	self:_place(ox, oy, s / ref)
 	local recolor_due = self._recolor <= 0 or self._dirty
 	if recolor_due then
 		self._recolor = RoadLayer.RECOLOR_S
 	end
 	self._dirty = false
-	self._lay_s, self._lay_vp, self._lay_x, self._lay_y, self._lay_slack = s, vp, ox, oy, slack
+	self._ref_s, self._lay_vp, self._lay_detail, self._lay_a = ref, vp, detail, a_draw
+	-- what this layout draws: the view and PAN_SLACK px round it (zooming: and the half ZOOM_STEP a
+	-- zoom out to the step's end shows more, so that zoom lays nothing out again; at rest the next
+	-- layout draws the view and PAN_SLACK again)
+	local slack = RoadLayer.PAN_SLACK / s
+	local su, sv = slack, slack
+	if zooming then
+		local grow = (step - 1) * 0.5
+		su = math.max(slack, (u1 - u0) * grow)
+		sv = math.max(slack, (v1 - v0) * grow)
+	end
+	local c0, c1, c2, c3 = u0 - su, v0 - sv, u1 + su, v1 + sv
+	cov[1], cov[2], cov[3], cov[4] = c0, c1, c2, c3
 	self._pass += 1
 	local pass = self._pass
 	local drawn = 0
-	local k = tonumber(st.map and st.map.k_lin) or Rules.K_LIN
-	local dpr = RoadLayer.device_ratio()
-	local zoom = cam.scale / k * dpr
-	local a = math.clamp((zoom - (RoadLayer.MIN_ZOOM - RoadLayer.FADE_RANGE)) / RoadLayer.FADE_RANGE, 0, 1)
+	a = a_draw
 	local bars, track = self._bars, self._track
 	if a > 0.01 then
 		local W = st.map.W
-		local detail = zoom >= RoadLayer.DETAIL_ZOOM
-		-- the line: THICKNESS full-size tiles, at least a device pixel (thinner: fainter instead)
-		local thick = RoadLayer.THICKNESS * cam.scale / k
+		-- the line: THICKNESS full-size tiles, at least a device pixel (thinner: fainter instead), in the
+		-- layout's px
+		local thick = RoadLayer.THICKNESS * ref / k
 		local line_a = a
 		if thick < 1 / dpr then
 			line_a = a * thick * dpr
 			thick = 1 / dpr
 		end
+		local thick_mu = thick / ref
 		local me = st.local_owner or 0
 		local mine = RoadLayer.LIGHT
 		if me ~= 0 then
 			mine = if luminance(st:owner_color(me)) > RoadLayer.LIGHT_ABOVE then RoadLayer.DARK else RoadLayer.LIGHT
 		end
 		-- (colours follow the land under the rails: looked up again every RECOLOR_S, not on every
-		-- camera move; the projection is done here, once per run, from the camera's anchor; the
-		-- border colours are worked out again each pass, in a table kept for it)
+		-- camera move; culled in map units against the drawn rect; the border colours are worked out
+		-- again each pass, in a table kept for it)
 		local recolor = recolor_due
 		local border = self._border
 		table.clear(border)
-		local vw, vh = vp.X, vp.Y
 		local pan = self._pan
 		for rid, r in st.roads do
 			if detail then
@@ -542,18 +593,18 @@ function RoadLayer.tick(self: any, dt: number)
 					pieces = RoadLayer.build_pieces(r.tiles or {}, W, RoadLayer.RUN_MAX)
 					self._pieces[rid] = pieces
 				end
-				-- a railroad off the screen as a whole: none of its pieces is looked at
-				if off_screen((pieces :: any).bbox, ax, ay, s, cu, cv, vw, vh, slack) then
+				-- a railroad off the drawn rect as a whole: none of its pieces is looked at
+				local bb = (pieces :: any).bbox
+				if bb ~= nil and (bb[3] < c0 or bb[4] < c1 or bb[1] > c2 or bb[2] > c3) then
 					continue
 				end
 				-- (by index: `pieces.bbox` is a field of the same table)
 				for i = 1, #pieces do
 					local pc = pieces[i]
 					local tw, th = pc.x1 - pc.x0 + 1, pc.y1 - pc.y0 + 1
-					local w, h = tw * s, th * s
-					local mx, my = ax + (pc.mu - cu) * s, ay + (pc.mv - cv) * s
-					local mw, mh = w * 0.5 + slack, h * 0.5 + slack
-					if mx < -mw or my < -mh or mx > vw + mw or my > vh + mh then
+					local hw, hh = tw * 0.5, th * 0.5
+					local mu, mv = pc.mu, pc.mv
+					if mu + hw < c0 or mv + hh < c1 or mu - hw > c2 or mv - hh > c3 then
 						continue
 					end
 					local col = colour(st, pc, recolor, me, mine, border)
@@ -591,12 +642,13 @@ function RoadLayer.tick(self: any, dt: number)
 						track.a[j] = a
 						b.ImageTransparency = 1 - a
 					end
-					-- (in the rails' frame: where it is at this zoom)
-					local x, y = pc.mu * s, pc.mv * s
+					-- (in the rails' frame: where it is at the layout's scale)
+					local x, y = mu * ref, mv * ref
 					if track.x[j] ~= x or track.y[j] ~= y then
 						track.x[j], track.y[j] = x, y
 						b.Position = UDim2.fromOffset(x, y)
 					end
+					local w, h = tw * ref, th * ref
 					if track.w[j] ~= w or track.h[j] ~= h then
 						track.w[j], track.h[j] = w, h
 						b.Size = UDim2.fromOffset(w, h)
@@ -609,8 +661,17 @@ function RoadLayer.tick(self: any, dt: number)
 				runs = RoadLayer.build_runs(r.tiles or {}, W, RoadLayer.RUN_MAX)
 				self._runs[rid] = runs
 			end
-			-- a railroad off the screen as a whole: none of its runs is looked at
-			if off_screen((runs :: any).bbox, ax, ay, s, cu, cv, vw, vh, thick + slack) then
+			-- a railroad off the drawn rect as a whole: none of its runs is looked at
+			local bb = (runs :: any).bbox
+			if
+				bb ~= nil
+				and (
+					bb[3] < c0 - thick_mu
+					or bb[4] < c1 - thick_mu
+					or bb[1] > c2 + thick_mu
+					or bb[2] > c3 + thick_mu
+				)
+			then
 				continue
 			end
 			-- (by index: `runs.bbox` is a field of the same table, and `for _, run in runs` met it
@@ -618,10 +679,9 @@ function RoadLayer.tick(self: any, dt: number)
 			-- screen: 238K sessions' warnings a day on v79-v81, 2026-10-12)
 			for i = 1, #runs do
 				local run = runs[i]
-				local len = run.lm * s
-				local mx, my = ax + (run.mu - cu) * s, ay + (run.mv - cv) * s
-				local m = len * 0.5 + thick + slack
-				if mx < -m or my < -m or mx > vw + m or my > vh + m then
+				local mu, mv = run.mu, run.mv
+				local m = run.lm * 0.5 + thick_mu
+				if mu + m < c0 or mv + m < c1 or mu - m > c2 or mv - m > c3 then
 					continue
 				end
 				local col = colour(st, run, recolor, me, mine, border)
@@ -649,14 +709,14 @@ function RoadLayer.tick(self: any, dt: number)
 					bars.a[j] = line_a
 					b.BackgroundTransparency = 1 - line_a
 				end
-				local x, y = run.mu * s, run.mv * s
+				local x, y = mu * ref, mv * ref
 				if bars.x[j] ~= x or bars.y[j] ~= y then
 					bars.x[j], bars.y[j] = x, y
 					b.Position = UDim2.fromOffset(x, y)
 				end
 				-- a run spans its end tiles' centres; half a thickness more each way closes the corners
 				-- (corner tiles: two half-segments meeting at the centre)
-				local w = len + thick
+				local w = run.lm * ref + thick
 				if bars.w[j] ~= w or bars.h[j] ~= thick then
 					bars.w[j], bars.h[j] = w, thick
 					b.Size = UDim2.fromOffset(w, thick)

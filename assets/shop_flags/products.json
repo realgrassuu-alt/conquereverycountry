@@ -1,126 +1,126 @@
 {
   "anchor": {
-    "prod": 3721239331,
-    "staging": 3721222601
+    "prod": 3739084535,
+    "staging": 0
   },
   "astronaut": {
-    "prod": 3721239381,
-    "staging": 3721222658
+    "prod": 3739084586,
+    "staging": 0
   },
   "bat_moon": {
-    "prod": 3721239088,
-    "staging": 3721222343
+    "prod": 0,
+    "staging": 0
   },
   "big_red_button": {
-    "prod": 3721239298,
-    "staging": 3721222570
+    "prod": 3739084515,
+    "staging": 0
   },
   "capybara": {
-    "prod": 3721239471,
-    "staging": 3721222748
+    "prod": 3739084620,
+    "staging": 0
   },
   "cat": {
-    "prod": 3721239457,
-    "staging": 3721222734
+    "prod": 3739084616,
+    "staging": 0
   },
   "cauldron": {
-    "prod": 3721239121,
-    "staging": 3721222395
+    "prod": 0,
+    "staging": 0
   },
   "comet": {
-    "prod": 3721239431,
-    "staging": 3721222717
+    "prod": 3739084611,
+    "staging": 0
   },
   "dragon_dynasty": {
-    "prod": 3721239205,
-    "staging": 3721222482
+    "prod": 3739084472,
+    "staging": 0
   },
   "frost_crown": {
-    "prod": 3721239551,
-    "staging": 3721222830
+    "prod": 3739084656,
+    "staging": 0
   },
   "grinning_skull": {
-    "prod": 3721239105,
-    "staging": 3721222372
+    "prod": 0,
+    "staging": 0
   },
   "jolly_roger": {
-    "prod": 3721239349,
-    "staging": 3721222621
+    "prod": 3739084548,
+    "staging": 0
   },
   "kraken": {
-    "prod": 3721239322,
-    "staging": 3721222581
+    "prod": 3739084527,
+    "staging": 0
   },
   "lighthouse": {
-    "prod": 3721239370,
-    "staging": 3721222638
+    "prod": 3739084566,
+    "staging": 0
   },
   "lion_crest": {
-    "prod": 3721239164,
-    "staging": 3721222444
+    "prod": 3739084452,
+    "staging": 0
   },
   "mirv_storm": {
-    "prod": 3721239282,
-    "staging": 3721222545
+    "prod": 3739084507,
+    "staging": 0
   },
   "phantom": {
-    "prod": 3721239133,
-    "staging": 3721222412
+    "prod": 0,
+    "staging": 0
   },
   "phoenix": {
-    "prod": 3721239227,
-    "staging": 3721222487
+    "prod": 3739084484,
+    "staging": 0
   },
   "pizza": {
-    "prod": 3721239505,
-    "staging": 3721222775
+    "prod": 3739084640,
+    "staging": 0
   },
   "pumpkin_king": {
-    "prod": 3721239073,
-    "staging": 3721222328
+    "prod": 0,
+    "staging": 0
   },
   "radioactive": {
-    "prod": 3721239247,
-    "staging": 3721222513
+    "prod": 3739084489,
+    "staging": 0
   },
   "ringed_planet": {
-    "prod": 3721239411,
-    "staging": 3721222694
+    "prod": 3739084606,
+    "staging": 0
   },
   "rocket": {
-    "prod": 3721239394,
-    "staging": 3721222676
+    "prod": 3739084597,
+    "staging": 0
   },
   "rubber_duck": {
-    "prod": 3721239484,
-    "staging": 3721222764
+    "prod": 3739084634,
+    "staging": 0
   },
   "set:halloween": {
-    "prod": 3721945429,
-    "staging": 3721899774
+    "prod": 0,
+    "staging": 0
   },
   "spider_web": {
-    "prod": 3721239150,
-    "staging": 3721222435
+    "prod": 0,
+    "staging": 0
   },
   "thunder": {
-    "prod": 3721239539,
-    "staging": 3721222813
+    "prod": 3739084651,
+    "staging": 0
   },
   "tornado": {
-    "prod": 3721239564,
-    "staging": 3721222856
+    "prod": 3739084664,
+    "staging": 0
   },
   "volcano": {
-    "prod": 3721239520,
-    "staging": 3721222791
+    "prod": 3739084645,
+    "staging": 0
   },
   "warhead": {
-    "prod": 3721239266,
-    "staging": 3721222524
+    "prod": 3739084497,
+    "staging": 0
   },
   "wolf_pack": {
-    "prod": 3721239180,
-    "staging": 3721222463
+    "prod": 3739084464,
+    "staging": 0
   }
 }

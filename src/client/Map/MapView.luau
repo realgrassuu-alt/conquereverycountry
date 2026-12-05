@@ -32,6 +32,8 @@ local Rules = require(Core:WaitForChild("Rules")) :: any
 
 local MapCamera = require(script.Parent:WaitForChild("MapCamera"))
 local MapSurface = require(script.Parent:WaitForChild("MapSurface"))
+-- (this fork: the player's map theme, Data/MapThemes)
+local MapStyle = require(script.Parent:WaitForChild("MapStyle")) :: any
 
 local N: number = Defs.TILE_COUNT
 
@@ -52,10 +54,12 @@ MapView.SPAWN_MIN_RAD = 10
 MapView.SPAWN_MAX_RAD = 30
 
 local function report(site: string, err: any)
-	warn(string.format("[RoWorld] map view %s: %s", site, tostring(err)))
+	warn(string.format("[CEC] map view %s: %s", site, tostring(err)))
 end
 
 local _reported: { [string]: boolean } = {}
+--- layer name -> its MicroProfiler scope name (MapView.update)
+local PROFILE_LABELS: { [string]: string } = {}
 local function guard(site: string, fn: (...any) -> any, ...: any): (boolean, any)
 	local ok, res = pcall(fn, ...)
 	if not ok and not _reported[site] then
@@ -143,7 +147,7 @@ function MapView.new(): MapView
 	local backdrop = Instance.new("Frame")
 	backdrop.Name = "Backdrop"
 	backdrop.Size = UDim2.fromScale(1, 1)
-	backdrop.BackgroundColor3 = Color3.fromRGB(0x3c, 0x3c, 0x3c)
+	backdrop.BackgroundColor3 = MapSurface.background_of(MapStyle.active()) -- (upstream: #3c3c3c)
 	backdrop.BorderSizePixel = 0
 	backdrop.ClipsDescendants = true
 	backdrop.Parent = gui
@@ -223,7 +227,9 @@ function MapView.new(): MapView
 	for _, spec in
 		{
 			{ "glow", "FalloutGlow", overlay },
+			{ "growth", "GrowthFx", overlay }, -- (ours, round 8: fresh land flashes, Map/GrowthFx)
 			{ "roads", "RoadLayer", overlay },
+			{ "decor", "StructureDecor", overlay }, -- (ours: buildings dress their land, Map/StructureDecor)
 			{ "ranges", "RangeLayer", overlay },
 			{ "structures", "StructureLayer", overlay },
 			{ "units", "UnitLayer", moving },
@@ -285,6 +291,25 @@ function MapView.new(): MapView
 		self:_show_map(require(Core:WaitForChild("WorldMap")).shared())
 	end)
 	return self
+end
+
+--- Shows the map in theme `id` (Data/MapThemes; an unknown id: the default): the screen beyond the
+--- map's edge at once, the terrain and the territory over a few frames (MapSurface.restyle). Whether
+--- the player may use the theme is the caller's to know (UI/ThemeStore).
+function MapView.set_theme(self: any, id: any)
+	MapStyle.set_active(id)
+	self.backdrop.BackgroundColor3 = MapSurface.background_of(MapStyle.active())
+	task.spawn(function()
+		local ok, err = pcall(self.surface.restyle, self.surface)
+		if not ok then
+			report("map theme", err)
+		end
+	end)
+end
+
+--- The id of the theme the map is shown in.
+function MapView.theme(_self: any): string
+	return MapStyle.active_id()
 end
 
 --- Show `map` (a WorldMap): camera bounds + surface terrain (slow: yields while it builds).
@@ -929,15 +954,26 @@ function MapView.update(self: any, dt: number)
 		self._surface_hover_want = nil
 		guard("surface.set_hover", self.surface.set_hover, self.surface, want)
 	end
+	debug.profilebegin("CEC map surface")
 	guard("surface.step", self.surface.step, self.surface)
 	guard("surface.layout", self.surface.layout, self.surface, self.rig)
+	debug.profileend()
 	local t2 = clock()
 	guard("markers", markers_step, self, t0)
 	guard("selected_rings", self._update_selected_rings, self)
 	self:_perf_add("markers", clock() - t2)
+	-- (MicroProfiler: one "CEC map <layer>" scope a layer)
+	local labels = PROFILE_LABELS
 	for _, name in self._layer_order do
 		local lt = clock()
+		local label = labels[name]
+		if label == nil then
+			label = "CEC map " .. name
+			labels[name] = label
+		end
+		debug.profilebegin(label)
 		call(self.layers[name], "tick", dt)
+		debug.profileend()
 		self:_perf_add(name, clock() - lt)
 	end
 	local t3 = clock()

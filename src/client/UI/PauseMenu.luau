@@ -136,7 +136,7 @@ VolumeRow.TRACK_MAX = 170.0
 --- A wheel notch moves it this much.
 VolumeRow.WHEEL_STEP = 0.05
 
-local FONT_PCT = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Bold)
+local FONT_PCT = UITheme.display(700)
 
 function VolumeRow.new(text: string, icon_name: string)
 	local self = setmetatable({}, VolumeRow.__mt)
@@ -333,7 +333,7 @@ function VolumeRow._draw_row(self)
 	self._knob.Size = UDim2.fromOffset(px(k), px(k))
 	self._pct.Position = UDim2.new(1, -px(VolumeRow.RIGHT), 0.5, 0)
 	self._pct.Size = UDim2.fromOffset(px(VolumeRow.PCT_W), px(20))
-	self._pct.TextSize = math.max(px(13), 8)
+	self._pct.TextSize = UITheme.raw_ts(math.max(px(13), 8), self._pct.FontFace)
 end
 
 -- =============================================================================================
@@ -352,12 +352,17 @@ function PauseMenu.new(c: any)
 	--- (v 0..1, final): the music volume slider; final once the drag ends (UIRoot saves then)
 	self.music_volume_changed = Signal.new()
 	self.pops_toggled = Signal.new()
+	--- (this fork) the settings page's "Map theme" was pressed: UIRoot opens the Map Themes window
+	self.themes_requested = Signal.new()
 	self.restart_requested = Signal.new()
 	self.tips_reset = Signal.new()
 	--- Rofront Staging, and game admins: "Replay as new player" was pressed and confirmed
 	self.new_player_requested = Signal.new()
 	--- Rofront Staging, and game admins, on the title: "Next-match screen" (UI/NextMatch, to try it)
 	self.next_match_preview = Signal.new()
+	--- (this fork: campaign) set by UIRoot: () -> true while a story mission runs (UI/CampaignRun), so
+	--- Restart / Leave read as the mission's. Their behaviour is the same either way.
+	self.in_mission = nil
 	self.is_open = false
 	self._layout_compact = -1
 	--- "menu" or "settings", and whether the settings page was reached from the menu (DONE goes back)
@@ -367,18 +372,15 @@ function PauseMenu.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.6))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.6))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too, as in Arsenal: only one outside it
-		-- closes. Found 2026-10-21 with the music slider, whose every press closed the window)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(22.0, 22.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.94))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.94))
 	self._panel:set_min_size(Vector2.new(380, 0))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(14)
@@ -391,7 +393,7 @@ function PauseMenu.new(c: any)
 	local head = UITheme.vbox(2)
 	head.size_flags_horizontal = W.EXPAND_FILL
 	head.size_flags_vertical = W.SHRINK_CENTER
-	self._title = UITheme.label("GAME MENU", 20, 800, UITheme.TEXT, 3)
+	self._title = UITheme.label("Game menu", 20, 800, UITheme.TEXT, 1)
 	head:add_child(self._title)
 	self._sub = UITheme.label("", 13, 500, UITheme.TEXT_2)
 	head:add_child(self._sub)
@@ -410,7 +412,7 @@ function PauseMenu.new(c: any)
 	self._col_b:set_min_size(Vector2.new(336, 0))
 	self._main:add_child(self._col_a)
 	self._main:add_child(self._col_b)
-	self._resume = UITheme.button("RESUME", "PrimaryButton", "play", 50.0)
+	self._resume = UITheme.button("Resume", "PrimaryButton", "play", 50.0)
 	self._resume.pressed:Connect(function()
 		self:close()
 	end)
@@ -426,7 +428,7 @@ function PauseMenu.new(c: any)
 		self._from_menu = true
 		self:_show_page("settings")
 	end)
-	self._done = UITheme.button("DONE", "PrimaryButton", "check", 50.0)
+	self._done = UITheme.button("Done", "PrimaryButton", "check", 50.0)
 	self._done.pressed:Connect(function()
 		if self._from_menu then
 			self._from_menu = false
@@ -472,6 +474,12 @@ function PauseMenu.new(c: any)
 	self._confirm_sw.pressed:Connect(function()
 		self.ctx:set_setting(self:_confirm_key(), self._confirm_sw.on)
 	end)
+	-- (this fork) how the map looks: Data/MapThemes, picked in UI/ThemePicker
+	self._themes_btn = UITheme.button("Map theme", "GlassButton", "layers", 46.0)
+	self._themes_btn.alignment = W.ALIGN_LEFT
+	self._themes_btn.pressed:Connect(function()
+		self.themes_requested:Fire()
+	end)
 	self._tips = UITheme.button("Show tips again", "GhostButton", "info", 44.0)
 	self._tips.alignment = W.ALIGN_LEFT
 	self._tips:set_font_size(13)
@@ -507,7 +515,7 @@ function PauseMenu.new(c: any)
 	end)
 	-- (big and solid red since 2026-10-19, at a player's request; it was a
 	-- tinted row like the others)
-	self._leave = UITheme.button("LEAVE MATCH", "SurrenderButton", "exit", 56.0)
+	self._leave = UITheme.button("Leave match", "SurrenderButton", "exit", 56.0)
 	self._leave.pressed:Connect(function()
 		self:_ask_leave()
 	end)
@@ -546,9 +554,19 @@ function PauseMenu.new(c: any)
 	return self
 end
 
+--- (this fork: campaign) Whether a story mission is the match on screen (UIRoot's `in_mission`).
+function PauseMenu._mission(self): boolean
+	local f = self.in_mission
+	return type(f) == "function" and f() == true
+end
+
 function PauseMenu._ask_restart(self)
 	self._confirm_action = "restart"
-	self._confirm_text:set_text("Restart with a fresh world? This match will be lost.")
+	self._confirm_text:set_text(
+		if self:_mission()
+			then "Restart this mission from the start? This try will be lost."
+			else "Restart with a fresh world? This match will be lost."
+	)
 	self._confirm_go:set_text("Restart")
 	self._confirm_go:set_icon("retreat")
 	self._main:set_visible(false)
@@ -583,7 +601,9 @@ function PauseMenu._ask_leave(self)
 	end
 	local o = ctx:my()
 	local mp = ctx:mode() == UICtx.MODE_MULTI
-	if o ~= nil and o.alive and ctx.state ~= nil and ctx.state.phase == Defs.PHASE_PLAYING then
+	if self:_mission() then
+		self._confirm_text:set_text("Leave this mission and return to the title screen?")
+	elseif o ~= nil and o.alive and ctx.state ~= nil and ctx.state.phase == Defs.PHASE_PLAYING then
 		self._confirm_text:set_text(
 			"Surrender and return to the title screen? "
 				.. (if mp then "Your nation stays on the map without a commander." else "This campaign will end.")
@@ -628,11 +648,16 @@ function PauseMenu.open(self, labels_on: boolean, page: string?)
 	local diff = { [0] = "Relaxed", "Standard", "Brutal" }
 	local d =
 		math.clamp(tonumber(ctx:setting("difficulty", UICtx.DEFAULT_DIFFICULTY)) or UICtx.DEFAULT_DIFFICULTY, 0, 2)
+	-- (this fork: campaign) a story mission: its own words on Restart / Leave (same actions)
+	local mission = not mp and not on_title and self:_mission()
 	if on_title then
 		self._menu_sub = if ctx:mp_waiting() then "Waiting for the next multiplayer match" else "Main menu"
+	elseif mission then
+		self._menu_sub = "Story mission · paused"
 	else
 		self._menu_sub = if mp then "Multiplayer match" else string.format("Solo match · %s · paused", diff[d])
 	end
+	self._restart:set_text(if mission then "Restart mission" else "Restart match")
 	self._restart:set_visible(not mp and not on_title)
 	self._labels:set_visible(not on_title)
 	self._confirm_sw:set_visible(not on_title)
@@ -644,9 +669,9 @@ function PauseMenu.open(self, labels_on: boolean, page: string?)
 	local alive = o ~= nil and o.alive and ctx.state ~= nil and ctx.state.phase == Defs.PHASE_PLAYING
 	self._leave:set_visible(not on_title or ctx:mp_waiting())
 	if on_title then
-		self._leave:set_text("LEAVE QUEUE")
+		self._leave:set_text("Leave queue")
 	else
-		self._leave:set_text(if alive then "SURRENDER" else "LEAVE MATCH")
+		self._leave:set_text(if mission then "Leave mission" elseif alive then "Surrender" else "Leave match")
 	end
 	self._main:set_visible(true)
 	self._confirm:set_visible(false)
@@ -693,7 +718,7 @@ end
 function PauseMenu._show_page(self, page: string)
 	self._page = page
 	local settings = page == "settings"
-	self._title:set_text(if settings then "SETTINGS" else "GAME MENU")
+	self._title:set_text(if settings then "Settings" else "Game menu")
 	self._sub:set_text(if settings then "Saved for next time" else (self._menu_sub or ""))
 	self._confirm:set_visible(false)
 	self._main:set_visible(true)
@@ -738,6 +763,7 @@ function PauseMenu._reflow(self, compact: boolean)
 		self._music,
 		self._pops,
 		self._confirm_sw,
+		self._themes_btn,
 		self._tips,
 		self._new_player,
 		self._next_preview,
@@ -760,6 +786,7 @@ function PauseMenu._reflow(self, compact: boolean)
 		self._music,
 		self._pops,
 		self._confirm_sw,
+		self._themes_btn,
 	}) do
 		b:set_min_size(Vector2.new(0, h))
 	end
@@ -777,7 +804,7 @@ function PauseMenu._reflow(self, compact: boolean)
 	self._done:set_min_size(if slim then Vector2.new(120, 38) else Vector2.new(0, if compact then 46.0 else 50.0))
 	self._tips:set_min_size(Vector2.new(0, if slim then 38.0 else 44.0))
 	if slim then
-		for _, sw in ipairs({ self._labels, self._music, self._pops, self._confirm_sw }) do
+		for _, sw in ipairs({ self._labels, self._music, self._pops, self._confirm_sw, self._themes_btn }) do
 			sw:set_min_size(Vector2.new(0, 42.0))
 		end
 		self._head_actions:add_child(self._tips)
@@ -785,11 +812,11 @@ function PauseMenu._reflow(self, compact: boolean)
 		if self._on_title then
 			-- (no labels or orders on the title: the music slider and the pops side by side; Staging's
 			-- "Replay as new player" under them, the game menu's main page being out of reach on the title)
-			a = { self._music, self._new_player }
+			a = { self._music, self._themes_btn, self._new_player }
 			b = { self._pops, self._next_preview }
 		else
 			a = { self._music, self._pops, self._new_player }
-			b = { self._labels, self._confirm_sw }
+			b = { self._labels, self._confirm_sw, self._themes_btn }
 		end
 	elseif self._page == "settings" then
 		-- (Staging: "Replay as new player" here too: the title's gear only opens this page,
@@ -799,6 +826,7 @@ function PauseMenu._reflow(self, compact: boolean)
 			self._pops,
 			self._labels,
 			self._confirm_sw,
+			self._themes_btn,
 			self._tips,
 			self._new_player,
 			self._next_preview,

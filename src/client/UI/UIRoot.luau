@@ -36,6 +36,22 @@ local CrateOpening = require("./CrateOpening")
 local HelpOverlay = require("./HelpOverlay")
 local PauseMenu = require("./PauseMenu")
 local MapPicker = require("./MapPicker")
+-- (this fork: map themes, Data/MapThemes)
+local ThemePicker = require("./ThemePicker")
+local ThemeStore = require("./ThemeStore")
+local ProgressStore = require("./ProgressStore")
+local PassportWindow = require("./Passport")
+local StampToast = require("./StampToast")
+local DailyStore = require("./DailyStore") -- (this fork, round 4) daily challenges + login streak
+local DailyWindow = require("./DailyWindow")
+local DailyToast = require("./DailyToast")
+local Hype = require("./Hype") -- (this fork, round 4) the match's hype moments
+local WarCardsUI = require("./WarCards") -- (round 5) the war card window
+local WarCardsRow = require("./WarCardsRow") -- (round 5) the war cards in play
+-- (this fork: campaign) the story Campaign: its mission window and the mission in play
+local CampaignWindow = require("./Campaign")
+local CampaignRun = require("./CampaignRun")
+local StoryScene = require("./StoryScene") -- (this fork: story)
 local UIMaps = require("./UIMaps")
 local RotateCard = require("./RotateCard")
 local Tooltip = require("./Tooltip")
@@ -44,6 +60,7 @@ local HoldRing = require("./HoldRing")
 local Tutorial = require("./Tutorial")
 local TutorialData = UICtx.data("Tutorial")
 local StarterData = UICtx.data("Starter")
+local MapThemes = UICtx.data("MapThemes")
 local TargetCard = require("./TargetCard")
 local UnitCard = require("./UnitCard")
 local PlaceConfirm = require("./PlaceConfirm")
@@ -83,7 +100,18 @@ function UIRoot.new(opts: any?)
 	self.debug_touch = opts.debug_touch or -1
 	--- Main may set this: function() -> Rect (viewport px) of its top-bar buttons.
 	self.topbar_provider = nil
+	--- (this fork) Main may set this: function(open: boolean), called when the first window opens and
+	--- when the last one closes (window_open); `_win_open` is what it was told last
+	self.on_windows_changed = nil :: ((boolean) -> ())?
+	self._win_open = false
+	--- (this fork) what the top centre column was last stacked for (_stack_top_check)
+	self._top_mask = -1
+	self._top_edge = -1.0
 	self.ctx = UICtx.new()
+	-- (this fork) the top centre column's cards ask for a new stack through the shared ctx
+	self.ctx.top_stack_fn = function()
+		W.guard("UIRoot._stack_top", self._stack_top, self)
+	end
 	--- the soundtrack's mood (title / wait / calm / war / victory / defeat)
 	self._music = MusicMood.new()
 	--- Creator Dashboard milestones (server/Analytics)
@@ -247,6 +275,16 @@ function UIRoot.setup(self, session: any, world: any, audio: any)
 		self:_sig(session, "party_changed", function(st)
 			self.title:set_party(st)
 		end)
+		-- (this fork) what the player keeps between matches: passport stamps and the story's stars
+		-- (server/Progress sends the whole record; UI/ProgressStore is the copy the windows read)
+		self:_sig(session, "progress", function(p)
+			ProgressStore.set(p)
+			DailyStore.set(p) -- (round 4: its `daily`)
+		end)
+		if session.last_progress ~= nil then
+			ProgressStore.set(session.last_progress)
+			DailyStore.set(session.last_progress)
+		end
 		self:_sig(session, "join_failed", function(_reason)
 			self.title:join_failed()
 		end)
@@ -354,6 +392,15 @@ function UIRoot._tutorial_step(self)
 	if self._screen ~= "title" or ctx:session_call("is_building") == true then
 		return
 	end
+	-- (this fork: campaign) never behind the mission window: the tutorial waits until it is closed
+	-- (its first mission is this tutorial, and starting that one ends the wait: the mode check above)
+	if self.campaign ~= nil and self.campaign.is_open then
+		return
+	end
+	-- (this fork: story) nor behind a cutscene (the prologue plays before the mission window shows)
+	if self.story ~= nil and self.story.is_open then
+		return
+	end
 	self._tutorial_at = nil
 	self:start_tutorial()
 end
@@ -419,6 +466,121 @@ function UIRoot._on_settings_loaded(self)
 	-- the saved solo map arrives with the settings: Play Solo uses it, so the title must show it
 	self.title:set_map_name(UIMaps.name_of(UIMaps.valid(ctx:setting("map_id", UIMaps.DEFAULT_ID))))
 	ctx:world_call("set_labels_visible", { self.labels_on and self._screen ~= "title" and self._screen ~= "" })
+	self:_apply_saved_theme()
+end
+
+--- The player's saved map theme (this fork: Data/MapThemes) goes on the map once Roblox says its
+--- game pass is theirs (UI/ThemeStore). Until then, and when it is not, the map keeps the free one.
+function UIRoot._apply_saved_theme(self)
+	local ctx = self.ctx
+	local want = MapThemes.valid(ctx:setting(MapThemes.SETTING, MapThemes.DEFAULT))
+	if want == ctx:world_call("theme") then
+		return
+	end
+	ThemeStore.when_known(want, function(owned: boolean)
+		local still = MapThemes.valid(ctx:setting(MapThemes.SETTING, MapThemes.DEFAULT)) == want
+		if owned and still and not self.theme_picker.is_open then
+			ctx:world_call("set_theme", { want })
+		end
+	end)
+end
+
+--- Map Themes (this fork): the top bar's layers button and the settings page's "Map theme". A second
+--- press closes it.
+function UIRoot.open_themes(self)
+	local picker = self.theme_picker
+	if picker.is_open then
+		picker:close()
+		return
+	end
+	if self.help.is_open then
+		self.help:close()
+	end
+	if self.pause.is_open then
+		self.pause:close()
+	end
+	if self.map_picker.is_open then
+		self.map_picker:close()
+	end
+	self.radial:close(false)
+	self.interact:cancel_aim(false)
+	self.tooltip:hide_tip()
+	picker:open(MapThemes.valid(self.ctx:world_call("theme")))
+	self:_update_input_gate()
+	self:_update_pause()
+end
+
+--- The Country Passport (this fork): the home hub's Passport tile and stamp chip. A second press
+--- closes it. `page`: a page id of UI/Passport (a continent, "rewards").
+function UIRoot.open_passport(self, page: string?)
+	local win = self.passport
+	if win == nil then
+		return
+	end
+	if win.is_open then
+		win:close()
+		return
+	end
+	for _, other in { self.help, self.pause, self.map_picker, self.theme_picker } do
+		if other.is_open then
+			other:close()
+		end
+	end
+	self.radial:close(false)
+	self.interact:cancel_aim(false)
+	self.tooltip:hide_tip()
+	win:open(page)
+	self:_update_input_gate()
+	self:_update_pause()
+end
+
+--- (this fork, round 4) The Daily window (UI/DailyWindow): the home hub's Daily tile. A second press
+--- closes it.
+function UIRoot.open_daily(self)
+	local win = self.daily
+	if win == nil then
+		return
+	end
+	if win.is_open then
+		win:close()
+		return
+	end
+	for _, other in { self.help, self.pause, self.map_picker, self.theme_picker, self.passport } do
+		if other ~= nil and other.is_open then
+			other:close()
+		end
+	end
+	self.radial:close(false)
+	self.interact:cancel_aim(false)
+	self.tooltip:hide_tip()
+	win:open()
+	self:_update_input_gate()
+	self:_update_pause()
+end
+
+--- The story Campaign (this fork: campaign): the home hub's Campaign button opens its mission window
+--- (UI/Campaign); a second press closes it. `focus_id`: the mission to show (a mission's result asks
+--- for the next one); without it the window opens on the next mission to play.
+function UIRoot.open_campaign(self, focus_id: string?)
+	local win = self.campaign
+	if win == nil then
+		return
+	end
+	if win.is_open then
+		win:close()
+		return
+	end
+	for _, other in { self.help, self.pause, self.map_picker, self.theme_picker, self.passport } do
+		if other.is_open then
+			other:close()
+		end
+	end
+	self.radial:close(false)
+	self.interact:cancel_aim(false)
+	self.tooltip:hide_tip()
+	win:open(if type(focus_id) == "string" then focus_id else nil)
+	self:_update_input_gate()
+	self:_update_pause()
 end
 
 --- Every HUD panel that floats over the globe (WorldView.set_hud_controls: labels avoid them).
@@ -589,6 +751,11 @@ function UIRoot._starter_auto(self)
 		and not ctx:mp_waiting()
 		and not self.title:public_busy()
 		and not (self.help.is_open or self.pause.is_open or self.over.is_open or self.map_picker.is_open)
+		and not self.theme_picker.is_open
+		and not (self.passport ~= nil and self.passport.is_open)
+		and not (self.daily ~= nil and self.daily.is_open) -- (round 4)
+		and not (self.campaign ~= nil and self.campaign.is_open) -- (this fork: campaign)
+		and not (self.story ~= nil and self.story.is_open) -- (this fork: story)
 		and not (self.locker ~= nil and self.locker.is_open)
 		and not (self.flag_shop ~= nil and self.flag_shop.is_open)
 		and not (self.arsenal ~= nil and self.arsenal.is_open)
@@ -845,9 +1012,64 @@ function UIRoot._build(self)
 	alert.name = "NukeAlert"
 	self.alert = alert
 	hud:add_child(alert)
+	-- (this fork) the Country Passport's toast: a country conquered that the album has no stamp of
+	local stamp_toast = StampToast.new(ctx)
+	stamp_toast.name = "StampToast"
+	self.stamp_toast = stamp_toast
+	hud:add_child(stamp_toast)
+	-- (this fork, round 4) the hype moments (Conquered! / streaks / land / #1 / comeback / danger); a new
+	-- passport stamp rides on its conquest card (the toast's sink), else the toast shows it
+	local hype = Hype.new(ctx, self)
+	hype.name = "Hype"
+	self.hype = hype
+	hud:add_child(hype)
+	stamp_toast.sink = function(id: number, code: string, count: number): boolean
+		return hype:take_stamp(id, code, count)
+	end
+	-- (this fork, round 4) a daily challenge done: its card in the top centre column
+	local daily_toast = DailyToast.new(ctx)
+	daily_toast.name = "DailyToast"
+	self.daily_toast = daily_toast
+	hud:add_child(daily_toast)
 	self.spectate_pill = self:_build_spectate_pill()
 	hud:add_child(self.spectate_pill)
+	-- (round 5) the war cards in play, above the command bar
+	local war_row = WarCardsRow.new(ctx)
+	self.war_row = war_row
+	hud:add_child(war_row)
 	root:add_child(hud)
+	-- (round 5) the war card window: over the whole HUD (solo: the match waits), under every window
+	local war_cards = WarCardsUI.new(ctx)
+	self.war_cards = war_cards
+	local function war_bar_top(): number
+		local b = self.bar
+		return if b ~= nil and b.visible then b:top_edge() else ctx.vp.Y - ctx.insets.w
+	end
+	war_cards.bar_top = war_bar_top
+	war_cards.blocked = function(): boolean
+		return self:_war_cards_blocked()
+	end
+	war_cards.notice = function(text: string)
+		self:_on_notice(text, 0)
+	end
+	war_cards.changed:Connect(function()
+		self:_update_pause()
+		self:_update_input_gate()
+	end)
+	root:add_child(war_cards)
+	war_row.bar_top = war_bar_top
+	war_row.avoid = function(): { any }
+		local out = {}
+		local feed = self.feed
+		if feed ~= nil and feed._stack ~= nil and feed._stack.visible and not ctx.compact then
+			table.insert(out, feed._stack:get_global_rect())
+		end
+		local pr = war_cards:panel_rect()
+		if pr ~= nil then
+			table.insert(out, pr)
+		end
+		return out
+	end
 
 	local target_card = TargetCard.new(ctx)
 	target_card.name = "TargetCard"
@@ -1004,6 +1226,26 @@ function UIRoot._build(self)
 		ctx:sfx("confirm")
 		self:open_arsenal(nil, "title")
 	end)
+	-- (this fork) the home hub's Themes and Passport tiles and its Campaign button
+	title.open_themes:Connect(function()
+		self:open_themes()
+	end)
+	title.open_passport:Connect(function()
+		if type(self.open_passport) == "function" then
+			self:open_passport()
+		end
+	end)
+	if title.open_daily ~= nil then
+		-- (this fork, round 4) the hub's Daily tile
+		title.open_daily:Connect(function()
+			self:open_daily()
+		end)
+	end
+	title.open_campaign:Connect(function()
+		if type(self.open_campaign) == "function" then
+			self:open_campaign()
+		end
+	end)
 	title.pick_map:Connect(function()
 		self.map_picker:set_entries(UIMaps.entries())
 		self.map_picker:open(UIMaps.valid(ctx:setting("map_id", UIMaps.DEFAULT_ID)))
@@ -1050,6 +1292,13 @@ function UIRoot._build(self)
 	end)
 	next_match.public:Connect(function()
 		self:_next_match_go("public")
+	end)
+	-- (this fork: campaign) its first question: the story Campaign, or "Not now" (then Solo / Online)
+	next_match.story:Connect(function()
+		self:_next_match_go("story")
+	end)
+	next_match.later:Connect(function()
+		ctx:session_call("report", { "next_match", "later", self._next_from })
 	end)
 	next_match.closed:Connect(function()
 		if self._next_going == nil then
@@ -1102,6 +1351,9 @@ function UIRoot._build(self)
 	pause.pops_toggled:Connect(function(on)
 		ctx:set_pops(on)
 	end)
+	pause.themes_requested:Connect(function()
+		self:open_themes()
+	end)
 	root:add_child(pause)
 	local help = HelpOverlay.new(ctx)
 	help.name = "Help"
@@ -1123,6 +1375,82 @@ function UIRoot._build(self)
 		self:_update_input_gate()
 	end)
 	root:add_child(picker)
+	-- (this fork) Map Themes: how the player's own map looks, the paid ones game passes
+	local themes = ThemePicker.new(ctx)
+	themes.name = "ThemePicker"
+	self.theme_picker = themes
+	themes.picked:Connect(function(id: string)
+		ctx:set_setting(MapThemes.SETTING, id)
+		ctx:world_call("set_theme", { id })
+	end)
+	themes.previewed:Connect(function(id: string)
+		ctx:world_call("set_theme", { id })
+	end)
+	themes.closed:Connect(function()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	root:add_child(themes)
+	-- (this fork) the Country Passport: every country the player has conquered (Data/Passport; the
+	-- home hub's Passport tile and stamp chip)
+	local passport = PassportWindow.new(ctx)
+	passport.name = "Passport"
+	self.passport = passport
+	passport.closed:Connect(function()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	root:add_child(passport)
+	-- (this fork, round 4) the Daily window: today's three challenges and the login streak
+	local daily = DailyWindow.new(ctx)
+	daily.name = "Daily"
+	self.daily = daily
+	daily.closed:Connect(function()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	root:add_child(daily)
+	-- (this fork: campaign) the story Campaign (Data/Campaign): the mission in play (its goal pill and
+	-- radio in the HUD layer, its result panel here) and the mission window (the home hub's Campaign
+	-- button; open_campaign)
+	local run = CampaignRun.new(ctx, self)
+	run.name = "CampaignRun"
+	self.campaign_run = run
+	pause.in_mission = function(): boolean -- (this fork: story) the game menu's mission wording
+		return run.active == true and ctx:mode() == UICtx.MODE_SOLO
+	end
+	hud:add_child(run.hud)
+	run.changed:Connect(function()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	run.missions:Connect(function(level_id: string)
+		self:open_campaign(level_id)
+	end)
+	root:add_child(run)
+	local campaign = CampaignWindow.new(ctx)
+	campaign.name = "Campaign"
+	self.campaign = campaign
+	campaign.closed:Connect(function(for_play: boolean?)
+		self:_update_input_gate()
+		self:_update_pause()
+		-- closed over a mission that is over (its match was only the backdrop): home
+		if for_play ~= true and run:finished_here() then
+			ctx:session_call("leave_match")
+		end
+	end)
+	campaign.play:Connect(function(level_id: string)
+		-- (asked from a finished mission's match: that one stays frozen while the next world is built)
+		self._restart_pending = ctx:mode() == UICtx.MODE_SOLO
+		if not run:start(level_id) then
+			self._restart_pending = false
+			if run:finished_here() then
+				ctx:session_call("leave_match")
+			end
+		end
+		self:_update_pause()
+	end)
+	root:add_child(campaign)
 	-- the Locker: cosmetic crates, skins and flags (the title's crate button)
 	local locker = Locker.new(ctx)
 	locker.name = "Locker"
@@ -1194,6 +1522,25 @@ function UIRoot._build(self)
 	self.globe_notice = globe_notice
 	root:add_child(globe_notice)
 	root:add_child(tooltip)
+	-- (this fork: story) the cutscene player (UI/StoryScene), above every window: the prologue, a
+	-- mission's intro and outro, the epilogue. The mission window and the mission in play reach it as
+	-- `ctx.story`. While a scene plays nothing under it gets a press and a solo match waits.
+	local story = StoryScene.new(ctx)
+	story.name = "StoryScene"
+	self.story = story
+	ctx.story = story
+	story.opened:Connect(function()
+		self.radial:close(false)
+		self.interact:cancel_aim(false)
+		self.tooltip:hide_tip()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	story.closed:Connect(function()
+		self:_update_input_gate()
+		self:_update_pause()
+	end)
+	root:add_child(story)
 
 	self.advisor = UIAdvisor.new(self)
 	ctx.floor_held:Connect(function()
@@ -1261,17 +1608,19 @@ function UIRoot._build(self)
 		local FrameClock = require("../Map/FrameClock") :: any
 		RunService:BindToRenderStep(self._step_name, Enum.RenderPriority.Camera.Value + 10, function(real_dt)
 			local dt = FrameClock.dt(real_dt)
+			debug.profilebegin("CEC ui")
 			local t0 = os.clock()
 			-- _process guards each component itself; this outer guard keeps W.step (tweens, timers,
 			-- layout) running even if something outside those guards throws.
-			W.guard("UIRoot._process", self._process, self, dt)
+			W.pguard("UIRoot._process", self._process, self, dt)
 			local t1 = os.clock()
-			W.guard("Widgets.step", W.step, dt)
+			W.pguard("Widgets.step", W.step, dt)
 			local t2 = os.clock()
 			perf.frames += 1
 			perf.process += t1 - t0
 			perf.kit += t2 - t1
 			perf.max = math.max(perf.max, t2 - t0)
+			debug.profileend()
 		end)
 		table.insert(
 			self._conns,
@@ -1342,7 +1691,7 @@ function UIRoot._build_spectate_pill(self)
 	h:add_child(eye)
 	local v = UITheme.vbox(0)
 	v.size_flags_vertical = W.SHRINK_CENTER
-	v:add_child(UITheme.label("SPECTATING", 13, 800, UITheme.TEXT, 2))
+	v:add_child(UITheme.label("Spectating", 13, 800, UITheme.TEXT, 0.5))
 	self._spec_sub = UITheme.label("Drag to look around · click a nation for details", 11, 500, UITheme.TEXT_2)
 	v:add_child(self._spec_sub)
 	h:add_child(v)
@@ -1642,6 +1991,21 @@ end
 --- meanwhile, with the "Deploying a new world…" chip) and swaps it in on state_ready.
 function UIRoot._restart_solo(self, difficulty: number)
 	local ctx = self.ctx
+	-- (this fork: campaign) a story mission starts again as itself (its own map and settings, no hop
+	-- to another server), not as a plain solo match: the game menu's Restart, the spectate pill's
+	-- Play again and the mission result's Retry all come through here
+	local run = self.campaign_run
+	if run ~= nil and run.active and ctx:mode() == UICtx.MODE_SOLO then
+		if ctx:session_call("is_building") ~= true and UICtx.msec() - self._solo_msec >= 1500 and self._hop == nil then
+			ctx:sfx("click")
+			self._restart_pending = true
+			if not run:retry() then
+				self._restart_pending = false
+			end
+			self:_update_pause()
+		end
+		return
+	end
 	if
 		ctx:mode() ~= UICtx.MODE_SOLO
 		or ctx:session_call("is_building") == true
@@ -1720,10 +2084,20 @@ function UIRoot._bind_state(self, s: any)
 	if s == nil then
 		return
 	end
+	-- (round 6 perf: each listener under a MicroProfiler label, "ui on <signal>", inside "CEC gs ...")
+	local pbegin, pend = W.profilebegin, W.profileend
 	local function c(name: string, cb: (...any) -> ())
 		local sig = s[name]
 		if type(sig) == "table" and sig.Connect then
-			table.insert(self._conns_state, sig:Connect(cb))
+			local label = "ui on " .. name
+			table.insert(
+				self._conns_state,
+				sig:Connect(function(...)
+					pbegin(label)
+					cb(...)
+					pend()
+				end)
+			)
 		end
 	end
 	local bar = self.bar
@@ -1742,6 +2116,14 @@ function UIRoot._bind_state(self, s: any)
 	end)
 	c("owner_eliminated", function(id, killer)
 		adv:on_owner_eliminated(id, killer)
+		-- (this fork, round 4) Conquered! (before the toast: a stamp rides on the hype card)
+		if self.hype ~= nil then
+			self.hype:on_eliminated(id, killer)
+		end
+		-- (this fork) a new country for the Passport: its toast
+		if self.stamp_toast ~= nil then
+			self.stamp_toast:on_eliminated(id, killer)
+		end
 	end)
 	c("structure_added", function(sid)
 		adv:on_structure_added(sid)
@@ -1792,9 +2174,15 @@ function UIRoot._bind_state(self, s: any)
 	end)
 	c("nuke_launched", function(uid)
 		adv:on_nuke_launched(uid)
+		if self.hype ~= nil then
+			self.hype:on_nuke() -- (this fork, round 4) a nuke aimed at you: the edges pulse
+		end
 	end)
 	c("nuke_detonated", function(uid, kind, tile, radius, owner)
 		adv:on_nuke_detonated(uid, kind, tile, radius, owner)
+		if self.hype ~= nil then
+			self.hype:on_nuke()
+		end
 	end)
 	c("attack_started", function(aid)
 		adv:on_attack_started(aid)
@@ -1819,6 +2207,12 @@ function UIRoot._bind_state(self, s: any)
 	end)
 	c("message", function(to, cat, text)
 		adv:on_message(to, cat, text)
+	end)
+	-- (round 5) war cards: the row of my cards in play follows my record
+	c("cards_changed", function(owner)
+		if owner == ctx:me() and self.war_row ~= nil then
+			self.war_row:mark_dirty()
+		end
 	end)
 	c("phase_changed", function(phase, left)
 		self:_on_phase_changed(phase, left)
@@ -1895,6 +2289,20 @@ function UIRoot._reset_match(self)
 	self.advisor:reset()
 	ctx:set_paused(false)
 	self.alert:clear()
+	-- (this fork) the Passport's toasts of the match that is gone
+	if self.stamp_toast ~= nil then
+		self.stamp_toast:clear()
+	end
+	if self.hype ~= nil then
+		self.hype:clear() -- (this fork, round 4)
+	end
+	if self.war_cards ~= nil then
+		self.war_cards:clear() -- (round 5)
+		self.war_row:clear()
+	end
+	if self.daily_toast ~= nil then
+		self.daily_toast:clear() -- (round 4)
+	end
 	self.interact:cancel_aim(false)
 	self.radial:close(false)
 	self.tooltip:hide_tip()
@@ -2144,7 +2552,12 @@ function UIRoot.open_next_match(self, from: string)
 	local ctx = self.ctx
 	self._next_from = from
 	self._next_going = nil
-	self.next_match:open(UIMaps.name_of(UIMaps.valid(ctx:setting("map_id", UIMaps.DEFAULT_ID))), self.over.is_open)
+	-- (this fork: campaign) the Campaign is asked about first (the owner, 2026-12-05)
+	self.next_match:open(
+		UIMaps.name_of(UIMaps.valid(ctx:setting("map_id", UIMaps.DEFAULT_ID))),
+		self.over.is_open,
+		self.campaign ~= nil
+	)
 	ctx:session_call("report", { "next_match", "shown", from })
 	self:_update_input_gate()
 end
@@ -2155,6 +2568,12 @@ function UIRoot._next_match_go(self, kind: string)
 	self._next_going = kind
 	ctx:session_call("report", { "next_match", kind, self._next_from })
 	self.next_match:close()
+	if kind == "story" then
+		-- the mission window over the results (the first time the prologue plays before it); closed
+		-- without a mission, the results are still there with Play again
+		self:open_campaign()
+		return
+	end
 	local d = math.clamp(tonumber(ctx:setting("difficulty", UICtx.DEFAULT_DIFFICULTY)) or UICtx.DEFAULT_DIFFICULTY, 0, 2)
 	local in_solo = ctx:mode() == UICtx.MODE_SOLO
 	if self.over.is_open then
@@ -2179,6 +2598,41 @@ function UIRoot._next_match_go(self, kind: string)
 	ctx:session_call("join_public", { "ffa" })
 end
 
+--- (this fork) A window is open: one that closes by its own close button and by nothing else (a press
+--- outside does nothing, the top row's buttons wait: Main reads this through `on_windows_changed`).
+--- Result screens are not windows in this sense: the top row stays live over them.
+function UIRoot.window_open(self): boolean
+	local function open(w: any): boolean
+		return w ~= nil and w.is_open == true
+	end
+	return open(self.help)
+		or open(self.pause)
+		or open(self.map_picker)
+		or open(self.theme_picker)
+		or open(self.passport)
+		or open(self.daily) -- (round 4)
+		or open(self.campaign)
+		or open(self.story)
+		or open(self.locker)
+		or open(self.flag_shop)
+		or open(self.arsenal)
+		or open(self.starter)
+		or open(self.general)
+end
+
+--- (round 5) Something else holds the screen: a war card offer waits until it is gone (a solo one has
+--- no clock; a public one keeps the Sim's).
+function UIRoot._war_cards_blocked(self): boolean
+	local run = self.campaign_run
+	return self:window_open()
+		or self.over.is_open
+		or (self.next_match ~= nil and self.next_match.is_open)
+		or (self.tutorial ~= nil and self.tutorial.active == true)
+		or (run ~= nil and (run.moment_open or run.result_open))
+		or (self.rotate_card ~= nil and self.rotate_card.visible)
+		or self._restart_pending == true
+end
+
 function UIRoot._update_input_gate(self)
 	local ctx = self.ctx
 	local modal = self.help.is_open
@@ -2186,11 +2640,20 @@ function UIRoot._update_input_gate(self)
 		or self.over.is_open
 		or (self.next_match ~= nil and self.next_match.is_open)
 		or self.map_picker.is_open
+		or (self.theme_picker ~= nil and self.theme_picker.is_open)
+		or (self.passport ~= nil and self.passport.is_open)
+		or (self.daily ~= nil and self.daily.is_open) -- (round 4)
+		-- (this fork: campaign) the mission window, and a mission's result
+		or (self.campaign ~= nil and self.campaign.is_open)
+		or (self.campaign_run ~= nil and self.campaign_run.result_open)
+		or (self.campaign_run ~= nil and self.campaign_run.moment_open) -- (this fork: story) an event's card
+		or (self.story ~= nil and self.story.is_open) -- (this fork: story) a cutscene
 		or (self.locker ~= nil and self.locker.is_open)
 		or (self.flag_shop ~= nil and self.flag_shop.is_open)
 		or (self.arsenal ~= nil and self.arsenal.is_open)
 		or (self.starter ~= nil and self.starter.is_open)
 		or (self.general ~= nil and self.general.is_open)
+		or (self.war_cards ~= nil and self.war_cards.modal) -- (round 5) the solo war card window
 	ctx:set_world_input(not modal and not self.rotate_card.visible and not self.radial.is_open)
 	self.feed:set_visible(self.hud.visible and not self.over.is_open)
 	self.coach:set_visible(
@@ -2227,6 +2690,17 @@ function UIRoot._update_pause(self)
 		or self.pause.is_open
 		or (self.takeover ~= nil and self.takeover:pending())
 		or (self.arsenal ~= nil and self.arsenal.is_open)
+		or (self.theme_picker ~= nil and self.theme_picker.is_open)
+		or (self.passport ~= nil and self.passport.is_open)
+		-- (this fork: campaign) the mission window, and a mission's result (the match waits behind it)
+		or (self.campaign ~= nil and self.campaign.is_open)
+		or (self.campaign_run ~= nil and self.campaign_run.result_open)
+		-- (this fork: story) a mid-match event's story card (UI/StoryMoment over the live map)
+		or (self.campaign_run ~= nil and self.campaign_run.moment_open)
+		-- (this fork: story) a cutscene (a won mission's outro plays before its result panel)
+		or (self.story ~= nil and self.story.is_open)
+		-- (round 5) the war card window (solo: the match waits while the player chooses)
+		or (self.war_cards ~= nil and self.war_cards.modal)
 	)
 		and ctx:mode() == UICtx.MODE_SOLO
 		and ctx:in_match()
@@ -2285,7 +2759,8 @@ function UIRoot._layout(self)
 	if ctx.compact and UICtx.IS_ROBLOX and workspace:GetAttribute("AF_FORCE_DESKTOP") == true then
 		ctx.compact = not game:GetService("RunService"):IsStudio()
 	end
-	-- (the single-row bar: ten slots, plus the Arsenal's SHOP slot and a slot per unlocked kind)
+	-- (the single-row bar: ten slots, plus the Arsenal's SHOP slot, a slot per unlocked kind and, this
+	-- fork, one per action past ten: CommandBar.extra_width)
 	ctx.wide = vp.X >= 1420.0 + (if self.bar ~= nil then self.bar:extra_width() else 62.0)
 	if self.debug_touch >= 0 then
 		ctx.touch = self.debug_touch == 1
@@ -2335,9 +2810,7 @@ function UIRoot._layout(self)
 	self.attacks.tray_open = bar.tray ~= nil and bar.tray.visible
 	self.attacks:apply_layout(attacks_top, (if bar.visible then bar:top_edge() else vp.Y - ctx.insets.w) - 8.0)
 	self.attacks:refresh()
-	self.notices:apply_layout_top(
-		if self._screen ~= "title" then ctx.insets.y + (if ctx.compact then 70.0 else 96.0) else ctx.insets.y + 12.0
-	)
+	self:_place_notices(-1.0)
 	self.coach:apply_layout()
 	self.tutorial:apply_layout()
 	-- the territory notice sits top-left under the top bar, below panels reaching that corner
@@ -2362,6 +2835,23 @@ function UIRoot._layout(self)
 	self.help:apply_layout()
 	self.pause:apply_layout()
 	self.map_picker:apply_layout()
+	self.theme_picker:apply_layout()
+	self.passport:apply_layout()
+	self.stamp_toast:apply_layout()
+	self.daily:apply_layout() -- (round 4)
+	self.daily_toast:apply_layout()
+	self.hype:apply_layout() -- (this fork, round 4)
+	self.war_cards:apply_layout() -- (round 5)
+	self.war_row:mark_dirty()
+	-- (this fork: campaign)
+	self.campaign:apply_layout()
+	self.campaign_run:apply_layout()
+	-- (this fork: story) a cutscene on screen follows the new size
+	if self.story ~= nil then
+		self.story:apply_layout()
+	end
+	-- (this fork) the top centre column, once everything it must stay clear of is placed
+	self:_stack_top()
 	if self.locker ~= nil and self.locker.is_open then
 		self.locker:apply_layout()
 	end
@@ -2397,6 +2887,181 @@ end
 
 function UIRoot.relayout_alert(self)
 	self:_layout_alert()
+end
+
+--- (this fork) The top centre column: the mission's goal pill, the tutorial's card, the mission's radio
+--- card, the passport's toast, then the notices. Upstream gave each its own fixed y (the tutorial's card
+--- 74 px down, the notices 96), which is right only while the status pill sits centred above them. In a
+--- narrower window the pill moves beside Roblox's buttons and the fixed cards land on it and on the
+--- button row (the owner's screenshot, 2026-12-03: "fix ui collisions here at the top"). Now every
+--- visible card goes under the one before, and the first under whatever of the top row it would
+--- touch: Roblox's row and chat window (UICtx.place_top), the status pill, the spawn banner, the alert,
+--- the leaderboard.
+function UIRoot._stack_top(self)
+	local ctx = self.ctx
+	local vp, ins = ctx.vp, ctx.insets
+	if vp == nil or ins == nil or self.top == nil or self.spawn == nil then
+		return
+	end
+	--- between two cards of the column / under the top row and the blockers
+	local GAP = 6.0
+	local compact = ctx.compact == true
+	local ROW_GAP = if compact then 6.0 else 10.0
+	local blockers: { Rect } = {}
+	local function block(owner: any, node: any)
+		if owner ~= nil and owner.visible and node ~= nil and node.visible then
+			local r = node:get_global_rect()
+			if r.Width > 0 and r.Height > 0 then
+				table.insert(blockers, r)
+			end
+		end
+	end
+	block(self.top, self.top.panel)
+	block(self.spawn, self.spawn.panel)
+	if self.alert ~= nil then
+		block(self.alert, self.alert.panel)
+	end
+	local board = self.board
+	if board ~= nil then
+		block(board, board.panel)
+		block(board, board._pill)
+	end
+	--- Where a card `w` by `h` goes, no higher than `from`: centred, beside or under Roblox's row, under
+	--- every blocker it would touch.
+	local function clear(w: number, h: number, from: number): (number, number)
+		local x, y = (vp.X - w) * 0.5, from
+		for _ = 1, #blockers + 2 do
+			local dx, yy = ctx:place_top(w, y)
+			local nx, ny = (vp.X - w) * 0.5 + dx, yy
+			-- (under Roblox's row: a clear gap, as under the blockers; place_top leaves 4 px. Desktop: the
+			-- row itself, not the open chat window, which no longer pushes the centre column: place_top)
+			local res = if compact then ctx.reserved_top_left else ctx.airship_bar
+			if nx < res.Max.X + 8.0 and ny < res.Max.Y + ROW_GAP then
+				ny = res.Max.Y + ROW_GAP
+			end
+			local moved = false
+			for _, r in blockers do
+				if nx < r.Max.X + 8.0 and nx + w > r.Min.X - 8.0 and ny < r.Max.Y + ROW_GAP and ny + h > r.Min.Y - GAP then
+					ny = r.Max.Y + ROW_GAP
+					moved = true
+				end
+			end
+			x, y = nx, ny
+			if not moved then
+				break
+			end
+		end
+		x = math.clamp(x, ins.x + 8.0, math.max(ins.x + 8.0, vp.X - ins.z - w - 8.0))
+		return math.floor(x), math.floor(y)
+	end
+	local y = ins.y + 8.0
+	local function put(node: any, place: ((number, number) -> ())?)
+		local sz = node:get_combined_minimum_size()
+		local x, yy = clear(sz.X, sz.Y, y)
+		if place ~= nil then
+			place(x, yy)
+		else
+			UICtx.move_node(node, Vector2.new(x, yy))
+		end
+		y = yy + sz.Y + GAP
+	end
+	local run, tut, toast = self.campaign_run, self.tutorial, self.stamp_toast
+	local in_run = run ~= nil and run.active == true
+	if in_run and run._pill ~= nil and run._pill.visible then
+		put(run._pill)
+	end
+	if tut ~= nil and tut._card ~= nil and tut._card.visible then
+		put(tut._card)
+	end
+	if in_run and run._radio ~= nil and run._radio.visible then
+		put(run._radio)
+	end
+	-- (this fork, round 4) the hype card (Conquered!, a streak, a milestone, #1)
+	local hype = self.hype
+	if hype ~= nil and hype.card ~= nil and hype.card.visible then
+		put(hype.card, function(_x: number, yy: number)
+			hype:apply_layout(yy)
+		end)
+	end
+	if toast ~= nil and toast.card ~= nil and toast.card.visible then
+		put(toast.card, function(_x: number, yy: number)
+			toast:apply_layout(yy)
+		end)
+	end
+	-- (this fork, round 4) a daily challenge done
+	local dt = self.daily_toast
+	if dt ~= nil and dt.card.visible then
+		put(dt.card, function(_x: number, yy: number)
+			dt:apply_layout(yy)
+		end)
+	end
+	--- where the column's last card ends (-1: no card): the war banner stays under it (UIAdvisor)
+	self.top_column_bottom = if y > ins.y + 8.0 then y - GAP else -1.0
+	self:_place_notices(y)
+end
+
+--- (this fork) The top notices: under the centre column's last card (`y`, -1 = none) and, on a
+--- desktop, under the status pill / spawn banner / alert (the pill sits under the top bar row now).
+function UIRoot._place_notices(self, y: number)
+	local notices = self.notices
+	if notices == nil then
+		return
+	end
+	local ctx = self.ctx
+	local ins = ctx.insets
+	if self._screen == "title" then
+		notices:apply_layout_top(ins.y + 12.0)
+		return
+	end
+	y = math.max(y, ins.y + (if ctx.compact then 70.0 else 96.0))
+	if not ctx.compact then
+		for _, owner in { self.top, self.spawn, self.alert } do
+			local node = if owner ~= nil then owner.panel else nil
+			if owner ~= nil and owner.visible and node ~= nil and node.visible then
+				local r = node:get_global_rect()
+				if r.Height > 0 then
+					y = math.max(y, r.Max.Y + 10.0)
+				end
+			end
+		end
+	end
+	notices:apply_layout_top(y)
+end
+
+--- What the column was last stacked for: the cards on screen and where the status pill ends. A change
+--- (a card shown or hidden by its own clock) stacks it again; UIRoot._process asks every frame.
+function UIRoot._stack_top_check(self)
+	local run, tut, toast = self.campaign_run, self.tutorial, self.stamp_toast
+	if run == nil or tut == nil or toast == nil or self.top == nil then
+		return
+	end
+	-- (round 6 perf: every frame, so no closure and no Rect: the same bits and edge as before)
+	local in_run = run.active == true
+	local mask = (if in_run and run._pill ~= nil and run._pill.visible then 1 else 0)
+		+ (if tut._card ~= nil and tut._card.visible then 2 else 0)
+		+ (if in_run and run._radio ~= nil and run._radio.visible then 4 else 0)
+		+ (if toast.card ~= nil and toast.card.visible then 8 else 0)
+		+ (if self.top.visible then 16 else 0)
+		+ (if self.spawn ~= nil and self.spawn.visible then 32 else 0)
+		+ (if self.alert ~= nil and self.alert.visible then 64 else 0)
+		+ (if self.hype ~= nil and self.hype.card.visible then 128 else 0) -- (this fork, round 4)
+		+ (if self.daily_toast ~= nil and self.daily_toast.card.visible then 256 else 0) -- (round 4: daily; >= 128 restacks)
+	local edge = 0.0
+	if self.top.visible then
+		local panel = self.top.panel
+		local p = panel:get_global_position()
+		edge = math.floor(p.Y + panel.size.Y) * 4096 + math.floor(p.X)
+	end
+	if mask ~= self._top_mask or edge ~= self._top_edge then
+		self._top_mask = mask
+		self._top_edge = edge
+		-- (nothing of the column on screen: only the notices to put under the pill / banner / alert)
+		if mask % 16 ~= 0 or mask >= 128 then
+			self:_stack_top()
+		else
+			self:_place_notices(-1.0)
+		end
+	end
 end
 
 function UIRoot._layout_alert(self)
@@ -2468,12 +3133,23 @@ end
 --- distinct error and never stops the others, nor the kit step that follows).
 function UIRoot._process(self, delta: number)
 	local ctx = self.ctx
-	local guard = W.guard
+	-- (round 6 perf: every unit below under a MicroProfiler label named after its site)
+	local guard = W.pguard
 	if self._rebind_refresh_in ~= nil or self._rebind_apply_in ~= nil then
 		guard("UIRoot rebind", rebind_step, self)
 	end
 	guard("UIInteract.process_frame", process_interact, self, delta)
 	guard("RadialMenu.update", update_radial, self, delta)
+	-- (this fork) a window opened or closed: the top row's buttons wait while one is open
+	local win_open = self:window_open()
+	if win_open ~= self._win_open then
+		self._win_open = win_open
+		if type(self.on_windows_changed) == "function" then
+			guard("on_windows_changed", self.on_windows_changed, win_open)
+		end
+	end
+	-- (this fork) a card of the top centre column came or went: stack it again
+	guard("UIRoot._stack_top_check", self._stack_top_check, self)
 	local comps = self._frame_comps
 	if comps == nil then
 		comps = {}
@@ -2545,6 +3221,9 @@ function UIRoot._process(self, delta: number)
 		self._threat_poll = 0.0
 		guard("UIAdvisor checks", tips_and_threats, self)
 		guard("Telemetry.tick", telemetry_tick, self)
+		if self.hype ~= nil then
+			guard("Hype.tick", self.hype.tick, self.hype) -- (this fork, round 4) land, #1, comeback
+		end
 		if self.takeover ~= nil then
 			guard("Takeover.tick", self.takeover.tick, self.takeover)
 		end
@@ -2631,6 +3310,7 @@ function UIRoot.destroy(self)
 	self.ctx.state = nil
 	self.ctx.coach = nil
 	self.ctx.tooltip = nil
+	self.ctx.story = nil -- (this fork: story)
 end
 
 return UIRoot

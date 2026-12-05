@@ -5,11 +5,12 @@
 local Staging = {}
 
 --- Rofront Staging's universe id.
-Staging.UNIVERSE = 10769439627
+Staging.UNIVERSE = 0 -- (this fork has no staging universe; upstream's was removed)
 
 --- True in the Rofront Staging experience.
 function Staging.here(): boolean
-	return typeof(game) == "Instance" and (game :: any).GameId == Staging.UNIVERSE
+	-- (UNIVERSE 0 = none: an unpublished Studio place also reports GameId 0 and must not count as staging)
+	return Staging.UNIVERSE ~= 0 and typeof(game) == "Instance" and (game :: any).GameId == Staging.UNIVERSE
 end
 
 return Staging

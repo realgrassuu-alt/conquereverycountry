@@ -50,8 +50,35 @@ local function cbrt(v: number): number
 	return v ^ (1.0 / 3.0)
 end
 
---- sRGB colour (RGBA8 int, as on the wire) → OKLab {x = L, y = a, z = b}.
+-- (ours, round 8 perf) OKLab of a colour, remembered: a spawn's colour pick looked up the same few
+-- hundred owner colours (three float32 round trips through string.pack and six powers each) on
+-- every click. The tables are shared: never write into one. Cleared when it grows big.
+local LAB_MEMO: { [number]: Lab } = {}
+local lab_memo_n = 0
+local LAB_MEMO_MAX = 8192
+
+local oklab_raw: (rgba: number) -> Lab
+
+--- sRGB colour (RGBA8 int, as on the wire) → OKLab {x = L, y = a, z = b}. The table returned is
+--- shared (read it, never write into it).
 function SimColors.oklab(rgba: number): Lab
+	local hit = LAB_MEMO[rgba]
+	if hit ~= nil then
+		return hit
+	end
+	local lab = oklab_raw(rgba)
+	if rgba == rgba then
+		if lab_memo_n >= LAB_MEMO_MAX then
+			table.clear(LAB_MEMO)
+			lab_memo_n = 0
+		end
+		LAB_MEMO[rgba] = lab
+		lab_memo_n += 1
+	end
+	return lab
+end
+
+oklab_raw = function(rgba: number): Lab
 	local cr, cg, cb = Defs.rgba_floats(rgba)
 	local r = _lin(Defs.f32(cr))
 	local g = _lin(Defs.f32(cg))
@@ -89,12 +116,43 @@ end
 local dist = SimColors.dist
 
 --- Smallest OKLab distance from `lab` to any of `refs` (10 when there are none).
+--- (ours, round 8 perf: the same float32 result, found faster) A plain double-precision pass finds
+--- the nearest ref approximately; only the refs within 0.01% of it (float32 rounding moves a squared
+--- distance by well under 1e-6 of itself, and the float32 distance never shrinks as its squared
+--- sum grows) get the exact float32 distance above. A spawn's colour pick ran about 30,000 exact
+--- distances.
+local APPROX_SLACK = 1.0 + 1e-4
 function SimColors.min_de(lab: Lab, refs: { Lab }): number
+	local n = #refs
 	local d = 10.0
-	for _, r in refs do
-		local e = dist(lab, r)
-		if e < d then
-			d = e
+	if n <= 3 then
+		for _, r in refs do
+			local e = dist(lab, r)
+			if e < d then
+				d = e
+			end
+		end
+		return d
+	end
+	local ax, ay, az = lab.x, lab.y, lab.z
+	local m = math.huge
+	for i = 1, n do
+		local r = refs[i]
+		local dx, dy, dz = r.x - ax, r.y - ay, r.z - az
+		local e2 = dx * dx + dy * dy + dz * dz
+		if e2 < m then
+			m = e2
+		end
+	end
+	local lim = m * APPROX_SLACK + 1e-12
+	for i = 1, n do
+		local r = refs[i]
+		local dx, dy, dz = r.x - ax, r.y - ay, r.z - az
+		if dx * dx + dy * dy + dz * dz <= lim then
+			local e = dist(lab, r)
+			if e < d then
+				d = e
+			end
 		end
 	end
 	return d

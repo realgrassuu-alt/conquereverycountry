@@ -18,6 +18,8 @@ local Coop = require("../Net/Coop")
 local Ev = require("./Ev")
 local Rules = require("./Rules")
 local SimState = require("./SimState")
+-- (ours, 2026-12-05: a blast's fallout goes hot -> ash -> heals; installed with this mixin)
+local SimFallout = require("./SimFallout")
 
 local readu8 = buffer.readu8
 local writeu8 = buffer.writeu8
@@ -36,6 +38,8 @@ local N_WARHEAD = Defs.N_WARHEAD
 local N_SCATTER = Defs.N_SCATTER
 local N_SHELL = Defs.N_SHELL
 local F_FALLOUT = Defs.F_FALLOUT
+local F_HOT = Defs.F_HOT
+local FALLOUT_KEEP = 255 - Defs.F_FALLOUT_ALL
 
 local SimNukes = {}
 
@@ -103,11 +107,14 @@ end
 -- at fraction w of its flight, on a grid `W` tiles wide.
 
 function SimNukes.install(C)
+	SimFallout.install(C)
+
 	function C:_init_nukes()
 		self.nukes = {} :: { Nuke }
 		self.nukes_launched = 0
 		-- MIRVs launched this match (each one raises the next MIRV's price by Rules.MIRV_COST_STEP).
 		self.mirvs_launched = 0
+		self:_init_fallout()
 	end
 
 	-- =========================================================================================
@@ -160,6 +167,9 @@ function SimNukes.install(C)
 			end
 		end
 		local cost = Rules.nuke_cost(kind_name, self.mirvs_launched)
+		if self.cards_on then
+			cost = self:card_price(id, kind_name, cost) -- (ours, round 5: war cards)
+		end
 		if self.o_gold[id] < cost then
 			self:msg(id, Defs.MSG_INFO, string.format("Not enough gold for %s", a_an(nuke_title(kind))))
 			return false
@@ -202,6 +212,9 @@ function SimNukes.install(C)
 		end
 		local tick = self.tick
 		self.o_gold[id] -= cost
+		if self.cards_on then
+			self:card_paid(id, kind_name)
+		end
 		table.insert(silo.shots, self:shot_stamp(silo))
 		self:ev({ Ev.STRUCT_SHOTS, silo.sid, table.clone(silo.shots) })
 		local arc = self.R.munition_arc(self.W, self.H, silo.tile, t, kind)
@@ -336,6 +349,9 @@ function SimNukes.install(C)
 		for i = m, w + 1, -1 do
 			list[i] = nil
 		end
+		-- (ours: the fallout zones cool, fringe and heal on a budget of their own, SimFallout)
+		Coop.check()
+		self:fallout_tick()
 	end
 
 	-- SAM targeting: every non-friendly finished SAM plans, for each
@@ -588,9 +604,12 @@ function SimNukes.install(C)
 		local owner = self.owner
 		local rng = self.rng
 		local max_w = Rules.MIRV_WARHEADS
-		for _ = 1, 8000 do
+		for i = 1, 8000 do
 			if #targets >= max_w then
 				break
+			end
+			if i % 1024 == 0 then
+				Coop.check() -- (round 6 perf: 8,000 tries ran 4-5 ms in one piece; a no-op off a local match)
 			end
 			local c = readi32(land_list, (rng:randi() % nlt) * 4)
 			if readi32(owner, c * 4) ~= tg or tg == 0 or range_d2(n.to_tile, c) > spread2 then
@@ -610,7 +629,8 @@ function SimNukes.install(C)
 	end
 
 	-- Detonation: every tile of the inner radius and half of the outer ring (at
-	-- random) is relinquished and left as fallout; each hit owner loses troops per full-size tile by
+	-- random) is relinquished and left as fallout (ours: hot fallout, a zone of SimFallout that cools to
+	-- ash and heals); each hit owner loses troops per full-size tile by
 	-- nukeDeathFactor (its attacks and transports too), and every unit and structure inside the
 	-- outer radius is destroyed.
 	function C:_detonate(n: Nuke)
@@ -627,8 +647,16 @@ function SimNukes.install(C)
 		local d_flags = self.d_flags
 		local o_tiles = self.o_tiles
 		local rng = self.rng
-		for _, t in tiles do
-			if range_d2(to, t) > inner2 and rng:randi() % 2 == 0 then
+		-- (ours, 2026-12-05: the blast's zone for SimFallout: its tiles and their rings)
+		local zt, zr, zn, zmax = {}, {}, 0, 0
+		for i, t in tiles do
+			-- (round 6 perf: a Hydrogen bomb's 25K tiles took 14 ms of one tick on a PC; a local match's
+			-- step may stop here every 1,024 tiles and go on next frame. A no-op on the server / in tests)
+			if i % 1024 == 0 then
+				Coop.check()
+			end
+			local d2 = range_d2(to, t)
+			if d2 > inner2 and rng:randi() % 2 == 0 then
 				continue
 			end
 			local o = readi32(owner, t * 4)
@@ -643,13 +671,25 @@ function SimNukes.install(C)
 			end
 			local f = readu8(flags, t)
 			if bit32.band(f, F_FALLOUT) == 0 then
-				f = bit32.bor(f, F_FALLOUT)
-				writeu8(flags, t, f)
-				table.insert(d_flags, t * 256 + f)
 				self.fallout_count += 1
 			end
+			-- (ours: fresh fallout is HOT; fallout already there is heated again and joins this zone)
+			local nf = bit32.bor(bit32.band(f, FALLOUT_KEEP), F_FALLOUT + F_HOT)
+			if nf ~= f then
+				writeu8(flags, t, nf)
+				table.insert(d_flags, t * 256 + nf)
+			end
+			zn += 1
+			zt[zn] = t
+			local ring = math.floor(math.sqrt(d2))
+			zr[zn] = ring
+			if ring > zmax then
+				zmax = ring
+			end
 		end
+		self:_fallout_zone(zt, zr, zn, zmax)
 		local o_killer = self.o_killer
+		Coop.check()
 		for _, o in order do
 			self:_nuke_troops(o, n.kind, lost[o], before[o])
 			if o_tiles[o] <= 0 then
@@ -659,6 +699,7 @@ function SimNukes.install(C)
 				self:add_grudge(o, n.owner, Rules.NUKE_GRUDGE_TICKS)
 			end
 		end
+		Coop.check()
 		-- Structures and units inside the outer radius are destroyed.
 		local r = math.ceil(radius)
 		local r2 = radius * radius
@@ -674,6 +715,7 @@ function SimNukes.install(C)
 						string.format("%s destroyed your %s", o_name[n.owner], Defs.STRUCT_TITLES[s.kind])
 					)
 				end
+				Coop.check()
 			end
 		end
 		for _, u in self.unit_list do

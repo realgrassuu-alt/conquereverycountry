@@ -138,7 +138,7 @@ function UIAdvisor.check_tips(self: any)
 		return
 	end
 	local secs = ctx:match_seconds()
-	if secs > 3.4 then -- after "THE WAR BEGINS" has faded
+	if secs > 3.4 then -- after "The war begins" has faded
 		ui.coach:offer("expand", function()
 			return self:frontier_point()
 		end)
@@ -189,7 +189,7 @@ function UIAdvisor.check_floor(self: any)
 	end
 	local o = ctx:my()
 	local Tut = UICtx.data("Tutorial")
-	if o == nil or not Tut.rookie(ui.telemetry:matches_before()) then
+	if not Tut.FLOORS or o == nil or not Tut.rookie(ui.telemetry:matches_before()) then
 		return
 	end
 	if Tut.floor_armed(o.troops or 0, o.max_troops or 0, played) then
@@ -892,10 +892,21 @@ function UIAdvisor.war_begins(self: any)
 		h = 38.0
 	end
 	local top_y = if above >= below then cap_y - gap - h else cap_y + gap
-	top_y = math.max(top_y, band.Min.Y - 12.0)
+	-- (this fork) never over the top centre column (the tutorial's card, a mission's goal pill and
+	-- radio: UIRoot._stack_top): on a phone the band's top half is theirs, so the banner goes under
+	-- the capital when it fits there, else just under the column
+	local col = tonumber(ui.top_column_bottom) or -1.0
+	local floor_y = band.Min.Y - 12.0
+	if col > 0.0 then
+		floor_y = math.max(floor_y, col + 6.0)
+		if top_y < floor_y and below >= h then
+			top_y = cap_y + gap
+		end
+	end
+	top_y = math.max(top_y, floor_y)
 	local Banner = UICtx.mod("Banner")
 	local banner =
-		Banner.make(ctx, "THE WAR BEGINS", "Expand, build and outlast 88 nations", T().AMBER, 1.6, top_y, h, small)
+		Banner.make(ctx, "The war begins", "Expand, build and outlast 88 nations", T().AMBER, 1.6, top_y, h, small)
 	-- The camera is still pushing in, so where the player's own label ends up is only known as it
 	-- goes: the band slides clear of it (up to just under the top panels, or below the capital), and
 	-- every other map label steps around its text (review R2-5: on a 361 px phone the subtitle sat
@@ -904,7 +915,7 @@ function UIAdvisor.war_begins(self: any)
 		local r = ctx:world_call("local_label_rect", {})
 		return if typeof(r) == "Rect" then ctx:rect_to_logical(r) else nil
 	end
-	banner.min_top = band.Min.Y - 12.0
+	banner.min_top = floor_y
 	banner.max_bottom = band.Max.Y
 	ui.float_layer:add_child(banner)
 	if banner.text_area ~= nil and ui.add_hud_control ~= nil then

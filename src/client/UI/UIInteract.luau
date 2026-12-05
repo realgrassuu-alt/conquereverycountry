@@ -112,10 +112,10 @@ function UIInteract.select_action(self: any, kind: string)
 		self:_float(tostring(av.reason), "info", T().RED, self:_anchor_pos(b))
 		return
 	end
-	if kind == "reinforce" then
-		-- the Arsenal's Reinforcements: an order, not a placement
+	if kind == "reinforce" or kind == "commandos" then
+		-- the Arsenal's Reinforcements (and Commandos, agent N round 5): an order, not a placement
 		self:cancel_aim(false)
-		ctx:send({ type = "reinforce" })
+		ctx:send(if kind == "commandos" then { type = "reinforce", kind = "commandos" } else { type = "reinforce" })
 		ctx:sfx("confirm")
 		return
 	end
@@ -1294,8 +1294,20 @@ function UIInteract.hover_spec(self: any, tile: number, pinned: boolean?): { [st
 		spec.rows = rows
 	elseif map:is_land(tile) then
 		local fallout = s:has_fallout(tile)
-		spec.title = if not fallout then ("Unclaimed  ·  " .. terrain) else "Fallout zone"
+		-- (ours, 2026-12-05: fallout burns, cools to ash, then heals; Core/SimFallout)
+		local stage = if fallout and s.fallout_stage ~= nil then s:fallout_stage(tile) else nil
+		spec.title = if not fallout
+			then ("Unclaimed  ·  " .. terrain)
+			elseif stage == "hot" then "Burning zone"
+			else "Ash zone"
 		spec.title_color = if not fallout then Th.TEXT_2 else Th.ORANGE
+		if stage == "hot" then
+			spec.sub = "Too hot to enter. Wait for it to cool"
+		elseif stage == "heal" then
+			spec.sub = "Turning back into free land"
+		elseif fallout then
+			spec.sub = "Costly to take, pays salvage gold"
+		end
 		local st2 = ctx:structure_at(tile, 0)
 		if st2 ~= nil then
 			spec.sub = Defs.STRUCT_TITLES[st2.kind]
@@ -1645,6 +1657,11 @@ function UIInteract._on_key(self: any, key: Enum.KeyCode, echo: boolean): boolea
 		return false
 	end
 	if echo and key ~= K.Q and key ~= K.E then
+		return false
+	end
+	-- (this fork: story) a cutscene has the keyboard: Space and Enter are its own (UI/StoryScene),
+	-- and no hotkey opens a window behind it or acts on the map under it
+	if ui.story ~= nil and ui.story.is_open then
 		return false
 	end
 	local handled = true

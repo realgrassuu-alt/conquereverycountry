@@ -31,14 +31,45 @@ Main.boot = {} :: { [string]: number }
 -- Top-bar geometry and look, measured from Roblox's own TopBarApp (menu button / unibar): 44 px
 -- circles filled RGB(18,18,21) at 0.08 transparency, 36 px icon frames, 8 px apart, top edge 12 px
 -- below the screen top (TopbarInset height 58), white state overlay on hover / press.
-local BUTTON = 44
+-- (this fork, 2026-12-03) Painted as the UI's command console (UITheme): dark slate squares with small
+-- corners and a 1 px hairline, a signal-cyan tint on hover / press (upstream: Roblox's round dark buttons).
+-- (this fork, 2026-12-04, the owner: "make the topbar buttons smaller") 36 px squares centred on
+-- Roblox's 44 px row (ROW), 6 px apart; the row still starts GAP after Roblox's own buttons.
+local ROW = 44
+local BUTTON = 36
 local GAP = 8
-local ICON = 36 -- the hud_* masks keep Airship's 0.7 inset framing (glyph ≈ 25 px)
-local FILL = Color3.fromRGB(18, 18, 21)
-local FILL_T = 0.08
+local SEP = 6
+local ICON = 30 -- the hud_* masks keep Airship's 0.7 inset framing (glyph ≈ 21 px)
+local FILL = Color3.fromRGB(13, 19, 25) -- UITheme.GLASS
+local FILL_T = 0.06
+local CORNER = 4 -- UITheme.R_LG
+local EDGE = Color3.fromRGB(158, 199, 219) -- UITheme.EDGE
+local EDGE_T = 0.75
+local ACCENT = Color3.fromRGB(24, 214, 232) -- UITheme.AMBER (the console's signal cyan)
 local OVERLAY_T = 1.0
-local OVERLAY_HOVER_T = 0.92
-local OVERLAY_PRESS_T = 0.84
+local OVERLAY_HOVER_T = 0.84
+local OVERLAY_PRESS_T = 0.72
+--- UITheme's faces (Roboto: the body face); the top bar is built before the UI kit is loaded
+local FONT_BODY = "rbxasset://fonts/families/Roboto.json"
+--- the icons' and labels' colour
+local INK_TOP = Color3.new(1, 1, 1)
+-- (this fork, 2026-12-04) another UI style preset (UITheme.apply_style, workspace attribute UiStyle in
+-- Studio) paints the top bar from its own tokens; the console keeps the values above
+do
+	local ok, T = pcall(function()
+		return require(script.Parent.UI.UITheme) :: any
+	end)
+	if ok and type(T) == "table" and T.style_id ~= nil and T.style_id ~= "console" then
+		FILL = T.color3(T.GLASS)
+		FILL_T = 1 - math.max(T.alpha(T.GLASS), 0.75)
+		CORNER = math.min(T.R_MD, T.MAX_R)
+		EDGE = T.color3(T.EDGE)
+		EDGE_T = 1 - math.max(T.alpha(T.EDGE), 0.25)
+		ACCENT = T.color3(T.AMBER)
+		INK_TOP = T.color3(T.TEXT)
+		FONT_BODY = T.BODY_FAMILY
+	end
+end
 
 local function optional(parent: Instance?, path: { string }): any
 	local node: Instance? = parent
@@ -53,7 +84,7 @@ local function optional(parent: Instance?, path: { string }): any
 	end
 	local ok, mod = pcall(require, node)
 	if not ok then
-		warn("[RoWorld] could not load " .. node:GetFullName() .. ": " .. tostring(mod))
+		warn("[CEC]could not load " .. node:GetFullName() .. ": " .. tostring(mod))
 		return nil
 	end
 	return mod
@@ -75,7 +106,7 @@ local function call(obj: any, method: string, ...: any): any
 	if not ok then
 		if not call_warned[method] then
 			call_warned[method] = true
-			warn("[RoWorld] " .. method .. " failed: " .. tostring(res))
+			warn("[CEC]" .. method .. " failed: " .. tostring(res))
 		end
 		return nil
 	end
@@ -116,12 +147,13 @@ local function icon_id(name: string): string?
 	if type(icons) ~= "table" then
 		return nil
 	end
-	local id = icons["hud_" .. name]
+	-- (a button without a top-bar variant of its icon takes the interface's own: "layers")
+	local id = icons["hud_" .. name] or icons[name]
 	return if type(id) == "string" then id else nil
 end
 
 local FALLBACK_GLYPH =
-	{ music_on = "♪", music_off = "♪", help = "?", leaderboard = "≡", globe = "⌂", exit = "⏻", settings = "⚙" }
+	{ music_on = "♪", music_off = "♪", help = "?", leaderboard = "≡", globe = "⌂", exit = "⏻", settings = "⚙", layers = "◆" }
 
 local function show_tip(h: Hud, button: GuiObject?, text: string?)
 	local tip = h.tip
@@ -150,17 +182,23 @@ local function make_button(h: Hud, key: string, icon: string, tooltip: string, o
 	b.Image = ""
 	b.Selectable = true
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(1, 0)
+	corner.CornerRadius = UDim.new(0, CORNER)
 	corner.Parent = b
+	local edge = Instance.new("UIStroke")
+	edge.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	edge.Color = EDGE
+	edge.Transparency = EDGE_T
+	edge.Thickness = 1
+	edge.Parent = b
 	local overlay = Instance.new("Frame")
 	overlay.Name = "StateOverlay"
-	overlay.BackgroundColor3 = Color3.new(1, 1, 1)
+	overlay.BackgroundColor3 = ACCENT
 	overlay.BackgroundTransparency = OVERLAY_T
 	overlay.BorderSizePixel = 0
 	overlay.Size = UDim2.fromScale(1, 1)
 	overlay.ZIndex = 2
 	local oc = Instance.new("UICorner")
-	oc.CornerRadius = UDim.new(1, 0)
+	oc.CornerRadius = UDim.new(0, CORNER)
 	oc.Parent = overlay
 	overlay.Parent = b
 	local img = Instance.new("ImageLabel")
@@ -170,16 +208,16 @@ local function make_button(h: Hud, key: string, icon: string, tooltip: string, o
 	img.Position = UDim2.fromScale(0.5, 0.5)
 	img.Size = UDim2.fromOffset(ICON, ICON)
 	img.ScaleType = Enum.ScaleType.Fit
-	img.ImageColor3 = Color3.new(1, 1, 1)
+	img.ImageColor3 = INK_TOP
 	img.ZIndex = 3
 	img.Parent = b
 	local glyph = Instance.new("TextLabel")
 	glyph.Name = "Glyph"
 	glyph.BackgroundTransparency = 1
 	glyph.Size = UDim2.fromScale(1, 1)
-	glyph.FontFace = Font.fromId(12187365977, Enum.FontWeight.Bold)
-	glyph.TextSize = 20
-	glyph.TextColor3 = Color3.new(1, 1, 1)
+	glyph.FontFace = Font.new(FONT_BODY, Enum.FontWeight.Bold)
+	glyph.TextSize = 17
+	glyph.TextColor3 = INK_TOP
 	glyph.Visible = false
 	glyph.ZIndex = 3
 	glyph.Parent = b
@@ -207,7 +245,12 @@ local function make_button(h: Hud, key: string, icon: string, tooltip: string, o
 			{ BackgroundTransparency = t }
 		):Play()
 	end
+	--- (this fork) locked: a window is open, the button waits (set_hud_locked): no press, no hover
+	entry.locked = false
 	b.MouseEnter:Connect(function()
+		if entry.locked then
+			return
+		end
 		tween(OVERLAY_HOVER_T)
 		show_tip(h, b, entry.tooltip)
 	end)
@@ -216,18 +259,48 @@ local function make_button(h: Hud, key: string, icon: string, tooltip: string, o
 		show_tip(h, nil, nil)
 	end)
 	b.MouseButton1Down:Connect(function()
-		tween(OVERLAY_PRESS_T)
+		if not entry.locked then
+			tween(OVERLAY_PRESS_T)
+		end
 	end)
 	b.MouseButton1Up:Connect(function()
-		tween(OVERLAY_HOVER_T)
+		if not entry.locked then
+			tween(OVERLAY_HOVER_T)
+		end
 	end)
 	b.Activated:Connect(function()
 		show_tip(h, nil, nil)
+		if entry.locked then
+			return
+		end
 		on_press()
 	end)
 	b.Parent = h.bar
 	h.buttons[key] = entry
 	return entry
+end
+
+--- (this fork) A window is open (UIRoot.window_open): the row's buttons wait, dimmed, until it is closed
+--- by its own close button. The owner: "make it so the only way to close out is the exit button": these
+--- buttons used to open another window over it, or toggle the open one shut. Music is a plain switch
+--- and stays live.
+local function set_hud_locked(on: boolean)
+	local h = hud
+	if h == nil then
+		return
+	end
+	for key, e in h.buttons do
+		if key ~= "music" then
+			e.locked = on
+			e.button.Selectable = not on
+			e.icon.ImageTransparency = if on then 0.6 else 0
+			e.glyph.TextTransparency = if on then 0.6 else 0
+			e.button.BackgroundTransparency = if on then math.min(1, FILL_T + 0.25) else FILL_T
+		end
+	end
+	if on then
+		show_tip(h, nil, nil)
+	end
 end
 
 local function layout_hud()
@@ -242,7 +315,7 @@ local function layout_hud()
 	end
 	-- The inset rect starts right of Roblox's menu / chat buttons; our row continues their spacing.
 	local left = (if inset.Width > 0 then inset.Min.X else 164) + GAP
-	h.bar.Position = UDim2.fromOffset(left, inset.Min.Y + math.max(0, height - BUTTON - 2))
+	h.bar.Position = UDim2.fromOffset(left, inset.Min.Y + math.max(0, height - ROW - 2) + math.floor((ROW - BUTTON) / 2))
 	h.bar.Size = UDim2.fromOffset(math.max(inset.Width - GAP, BUTTON), BUTTON)
 end
 
@@ -314,9 +387,17 @@ local function refresh_hud()
 			e.button.Visible = in_match
 		end
 	end
-	-- a crate opening fills the screen: the row steps aside meanwhile
+	-- (this fork) map themes: a phone's row has no room for a sixth button in a match (above), where
+	-- Settings has "Map theme"; on the title it does
+	local themes = h.buttons["themes"]
+	if themes then
+		themes.button.Visible = not (type(ctx) == "table" and ctx.compact == true and in_match)
+	end
+	-- a crate opening fills the screen: the row steps aside meanwhile; (this fork: story) so does a
+	-- cutscene (UI/StoryScene fills the screen: its header was under the row, and the row took presses)
 	local co = Main.ui and Main.ui.crate_opening
-	h.bar.Visible = not (co ~= nil and co.is_open)
+	local story = Main.ui and Main.ui.story
+	h.bar.Visible = not (co ~= nil and co.is_open) and not (story ~= nil and story.is_open)
 end
 
 local function build_hud(player: Player)
@@ -340,7 +421,7 @@ local function build_hud(player: Player)
 	local list = Instance.new("UIListLayout")
 	list.FillDirection = Enum.FillDirection.Horizontal
 	list.SortOrder = Enum.SortOrder.LayoutOrder
-	list.Padding = UDim.new(0, GAP)
+	list.Padding = UDim.new(0, SEP)
 	list.VerticalAlignment = Enum.VerticalAlignment.Center
 	list.Parent = bar
 	local tip = Instance.new("TextLabel")
@@ -349,8 +430,8 @@ local function build_hud(player: Player)
 	tip.AutomaticSize = Enum.AutomaticSize.XY
 	tip.BackgroundColor3 = FILL
 	tip.BackgroundTransparency = 0.1
-	tip.TextColor3 = Color3.new(1, 1, 1)
-	tip.FontFace = Font.fromId(12187365977, Enum.FontWeight.Medium)
+	tip.TextColor3 = INK_TOP
+	tip.FontFace = Font.new(FONT_BODY, Enum.FontWeight.Medium)
 	tip.TextSize = 14
 	tip.Visible = false
 	tip.ZIndex = 5
@@ -361,8 +442,13 @@ local function build_hud(player: Player)
 	pad.PaddingBottom = UDim.new(0, 6)
 	pad.Parent = tip
 	local tc = Instance.new("UICorner")
-	tc.CornerRadius = UDim.new(0, 8)
+	tc.CornerRadius = UDim.new(0, math.min(CORNER, 6))
 	tc.Parent = tip
+	local te = Instance.new("UIStroke")
+	te.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	te.Color = EDGE
+	te.Transparency = EDGE_T
+	te.Parent = tip
 	tip.Parent = gui
 	local h: Hud = { gui = gui, bar = bar, buttons = {}, tip = tip }
 	hud = h
@@ -389,10 +475,14 @@ local function build_hud(player: Player)
 	end)
 	make_button(h, "home", "globe", "Center on your nation (Home)", 4, focus_home)
 	-- settings (2026-10-07): music, the border pops, labels; on the title too
-	make_button(h, "settings", "settings", "Settings", 5, function()
+	-- (this fork) map themes: how the player's own map looks (Data/MapThemes, UI/ThemePicker)
+	make_button(h, "themes", "layers", "Map themes", 5, function()
+		call(Main.ui, "open_themes")
+	end)
+	make_button(h, "settings", "settings", "Settings", 6, function()
 		call(Main.ui, "open_settings")
 	end)
-	make_button(h, "menu", "exit", "Game menu", 6, function()
+	make_button(h, "menu", "exit", "Game menu", 7, function()
 		call(Main.ui, "open_pause_menu")
 	end)
 	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(layout_hud)
@@ -498,7 +588,7 @@ function Main.start()
 		if ok then
 			Main.world = w
 		else
-			warn("[RoWorld] WorldView.new failed: " .. tostring(w))
+			warn("[CEC]WorldView.new failed: " .. tostring(w))
 		end
 	end
 	Main.boot.world = os.clock()
@@ -524,10 +614,10 @@ function Main.start()
 				u:setup(session, Main.world, audio)
 			end)
 			if not ok2 then
-				warn("[RoWorld] UIRoot:setup failed: " .. tostring(err))
+				warn("[CEC]UIRoot:setup failed: " .. tostring(err))
 			end
 		else
-			warn("[RoWorld] UIRoot.new failed: " .. tostring(u))
+			warn("[CEC]UIRoot.new failed: " .. tostring(u))
 		end
 	end
 	local ui = Main.ui
@@ -549,12 +639,25 @@ function Main.start()
 	if ui ~= nil and ui.crate_opening ~= nil and ui.crate_opening.shown ~= nil then
 		ui.crate_opening.shown:Connect(refresh_hud)
 	end
+	-- (this fork: story) the row hides while a cutscene plays (refresh_hud)
+	if ui ~= nil and ui.story ~= nil and ui.story.opened ~= nil then
+		ui.story.opened:Connect(function()
+			if hud ~= nil then
+				show_tip(hud, nil, nil)
+			end
+			refresh_hud()
+		end)
+		ui.story.closed:Connect(refresh_hud)
+	end
 	if ui ~= nil then
 		ui.topbar_provider = topbar_rect
+		-- (this fork) the row waits while a window is open
+		ui.on_windows_changed = set_hud_locked
 	end
 	on_screen_changed(current_screen())
 	Main.boot.ui = os.clock()
 	Main.launch_hooks(player)
+	pcall(function() local d = optional(client, { "Trailer", "Director" }); if d ~= nil then d.bind(Main) end end) -- (ours) in-game trailer, F6: Trailer/Director
 	-- Dev diagnostics (workspace attribute AF_DIAG; never set in the shipped place).
 	if workspace:GetAttribute("AF_DIAG") == true then
 		local diag = optional(client, { "Dev", "SessionDiag" })
@@ -565,10 +668,11 @@ function Main.start()
 end
 
 -- Owner-only real-client test hook: joining with launchData "autosolo[:lat,lon]" (e.g.
--- roblox://experiences/start?placeId=137151641329864&launchData=autosolo:48,10) starts a Standard solo
+-- roblox://experiences/start?placeId=107897816258319&launchData=autosolo:48,10) starts a Standard solo
 -- match and picks the unclaimed land nearest to lat/lon, so the published game can be verified on a
 -- real Roblox client without clicking through the title. Ignored for everyone else.
-Main.OWNER_USER_ID = 22641473
+-- (this fork: our owner's account, realest_grass; upstream's was 22641473, the original developer's)
+Main.OWNER_USER_ID = 3007483
 function Main.launch_hooks(player: Player)
 	task.spawn(function()
 		local ld = player:GetAttribute("AF_LaunchData")
@@ -634,7 +738,7 @@ function Main.launch_hooks(player: Player)
 				if best ~= nil then
 					session:send_intent({ type = "spawn", tile = best })
 					call(Main.world, "focus_tile", best, -1.0, 1.0)
-					print("[RoWorld] autosolo: spawn requested at tile", best)
+					print("[CEC]autosolo: spawn requested at tile", best)
 				end
 				return
 			end

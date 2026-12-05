@@ -87,6 +87,8 @@ MatchServer.MP_MAP_ID = nil :: string?
 MatchServer.MP_MAX_HUMANS = 50
 MatchServer.MP_SPAWN_TICKS = 200
 MatchServer.MP_TIME_LIMIT_S = 40 * 60
+--- (ours, round 5) war cards in public matches (Core/SimCards: true, or { every, pick_ticks, nations })
+MatchServer.MP_CARDS = true
 MatchServer.NOTICE_INFO = 0
 MatchServer.NOTICE_WARNING = 1
 MatchServer.NOTICE_ERROR = 2
@@ -540,6 +542,9 @@ function MatchServer.peer_disconnected(self: any, peer: any)
 	self:_drop_participant(peer)
 	self._last_join_msec[peer] = nil
 	self._last_resync_msec[peer] = nil
+	if self._lobby_sent ~= nil then
+		self._lobby_sent[peer] = nil
+	end
 	self:_check_votes()
 end
 
@@ -559,7 +564,7 @@ function MatchServer.process(self: any, delta: number)
 	self._lobby_broadcast_time += delta
 	if self._lobby_broadcast_time >= 1.0 then
 		self._lobby_broadcast_time = 0.0
-		self:broadcast_lobby()
+		self:broadcast_lobby(true)
 	end
 	if next(self._pending_join) ~= nil then
 		self:_admit_pending_joins()
@@ -725,6 +730,8 @@ function MatchServer._start_match(self: any)
 		time_limit_s = MatchServer.MP_TIME_LIMIT_S,
 		spawn_ticks = MatchServer.MP_SPAWN_TICKS,
 		map_id = self._map_id,
+		-- (ours, round 5) war cards every 2 minutes; the Sim picks for a player who does not in time
+		cards = MatchServer.MP_CARDS,
 	}
 	local lobby = self.deps.lobby
 	if lobby ~= nil then
@@ -949,12 +956,22 @@ function MatchServer._apply_unlocks(self: any, peer: any)
 	local sim = self._mp_sim
 	local part = self._participants[peer]
 	local of = self.deps.unlocks_of
-	if sim == nil or part == nil or part.owner == 0 or of == nil or sim.set_unlocks == nil then
+	if sim == nil or part == nil or part.owner == 0 then
 		return
 	end
-	local ok, mask = pcall(of, peer)
-	if ok and type(mask) == "number" then
-		sim:set_unlocks(part.owner, mask)
+	if of ~= nil and sim.set_unlocks ~= nil then
+		local ok, mask = pcall(of, peer)
+		if ok and type(mask) == "number" then
+			sim:set_unlocks(part.owner, mask)
+		end
+	end
+	-- (ours, round 5) the war card boosters (deps.card_perks_of: { luck, extra }; server/Purchases)
+	local perks_of = self.deps.card_perks_of
+	if perks_of ~= nil and sim.set_card_perks ~= nil then
+		local ok2, perks = pcall(perks_of, peer)
+		if ok2 and type(perks) == "table" then
+			sim:set_card_perks(part.owner, perks.luck == true, perks.extra == true)
+		end
 	end
 end
 
@@ -1319,12 +1336,66 @@ function MatchServer.lobby_info(self: any, peer: any): { [string]: any }
 	}
 end
 
-function MatchServer.broadcast_lobby(self: any)
+--- Same lobby info, the running match's clock aside (`elapsed_s`: the client counts it on from the
+--- last info it got).
+local function same_lobby_info(a: { [string]: any }, b: { [string]: any }): boolean
+	for k, v in a do
+		if k ~= "elapsed_s" and b[k] ~= v then
+			if type(v) ~= "table" or type(b[k]) ~= "table" or #v ~= #b[k] then
+				return false
+			end
+			for i, x in v do
+				if b[k][i] ~= x then
+					return false
+				end
+			end
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+--- `periodic`: the once-a-second refresh (process). (ours, round 8 perf) While a match is being
+--- played (and while nothing is queued: a hub's idle queue), that refresh goes to a peer only when
+--- its info changed, and at least every LOBBY_KEEPALIVE_S: in a 50-player match the same list of 50
+--- names went to everyone every second (about 0.7 KB/s per player, 15% of a late match's traffic),
+--- and every player on a hub got the same idle info every second. The waiting room's countdown
+--- (lobby) and the results (over) still go every second. Broadcasts for an event (a join, a vote, a
+--- stage) always go out.
+MatchServer.LOBBY_KEEPALIVE_S = 10.0
+
+function MatchServer.broadcast_lobby(self: any, periodic: boolean?)
 	if self._closed then
 		return
 	end
+	local stage = self._stage
+	local quiet = periodic == true and (stage == STAGE_SPAWN or stage == STAGE_PLAYING or stage == STAGE_IDLE)
+	local sent = self._lobby_sent
+	if sent == nil then
+		sent = {}
+		self._lobby_sent = sent
+	end
+	local now = self:_now()
 	for _, peer in self.deps.peers() do
-		self:_send(peer, OP.LOBBY, self:lobby_info(peer))
+		local info = self:lobby_info(peer)
+		local last = sent[peer]
+		if
+			quiet
+			and last ~= nil
+			and now - last.at < MatchServer.LOBBY_KEEPALIVE_S * 1000
+			and same_lobby_info(last.info, info)
+		then
+			continue
+		end
+		-- (a copy: a local transport may hand the very table to a client that writes into it)
+		local copy = table.clone(info)
+		copy.players = table.clone(info.players)
+		sent[peer] = { info = copy, at = now }
+		self:_send(peer, OP.LOBBY, info)
 	end
 end
 

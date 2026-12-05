@@ -41,33 +41,26 @@ function MapPicker.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.6))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.6))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too: only one outside it closes)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(22.0, 20.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.95))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.95))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(12)
 	self._panel:add_child(v)
 	-- head: title + close
 	local head = UITheme.hbox(10)
-	local title = UITheme.label("CHOOSE A MAP", 20, 800, UITheme.TEXT, 3)
+	local title = UITheme.label("Choose a map", 20, 800, UITheme.TEXT, 1)
 	title.size_flags_horizontal = W.EXPAND_FILL
 	title.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(title)
-	local close = W.Button.new("", "GhostButton")
-	close:set_icon("close")
-	close.expand_icon = true
-	close:set_min_size(Vector2.new(34, 34))
-	close:add_theme_constant_override("icon_max_width", 13)
-	close:add_theme_stylebox_override("normal", UITheme.empty_box(8, 8))
-	close:add_theme_stylebox_override("hover", UITheme.flat(UITheme.FILL, 8, UITheme.CLEAR, 0, 8, 8))
+	-- (this fork) the console close control every window has
+	local close = UITheme.close_button(34.0)
 	close.size_flags_vertical = W.SHRINK_CENTER
 	close.pressed:Connect(function()
 		self:close()
@@ -179,8 +172,8 @@ function MapPicker._card(self, e: any, order: number): TextButton
 	local name = Instance.new("TextLabel")
 	name.Name = "MapName"
 	name.BackgroundTransparency = 1
-	name.FontFace = Font.fromId(12187365977, Enum.FontWeight.Bold)
-	name.TextSize = math.floor(14 * s)
+	name.FontFace = UITheme.display(700)
+	name.TextSize = UITheme.raw_ts(math.floor(14 * s), name.FontFace)
 	name.TextColor3 = Color3.new(1, 1, 1)
 	name.TextTruncate = Enum.TextTruncate.AtEnd
 	name.Text = e.name or e.id
@@ -192,8 +185,8 @@ function MapPicker._card(self, e: any, order: number): TextButton
 	local sub = Instance.new("TextLabel")
 	sub.Name = "Size"
 	sub.BackgroundTransparency = 1
-	sub.FontFace = Font.fromId(12187365977, Enum.FontWeight.Medium)
-	sub.TextSize = math.floor(11 * s)
+	sub.FontFace = UITheme.font(500)
+	sub.TextSize = UITheme.raw_ts(math.floor(11 * s), sub.FontFace)
 	sub.TextColor3 = Color3.fromRGB(170, 180, 205)
 	sub.Text = if e.width and e.height then string.format("%d × %d", e.width, e.height) else ""
 	sub.Position = UDim2.new(0, math.floor(8 * s), 1, -math.floor(18 * s))

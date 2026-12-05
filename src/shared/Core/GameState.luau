@@ -5,7 +5,8 @@
 --
 -- Representation (see build/notes/READY-core-api for the full contract):
 -- * owner: buffer of i32 per tile (buffer.readi32(state.owner, t * 4)); use state:tile_owner(t).
--- * flags: buffer of u8 per tile (bit0 = fallout); use state:has_fallout(t).
+-- * flags: buffer of u8 per tile (bit0 = fallout, bit1 = hot, bit2 = healing fringe: Core/SimFallout);
+--   use state:has_fallout(t) / is_hot(t) / fallout_stage(t), never compare the byte to F_FALLOUT.
 -- * owners / structures / roads / units / nukes / attacks / shells / sam_missiles: tables keyed by
 --   id (iteration order is unspecified — sort when order matters). Info records are plain tables
 --   with the GDScript member names (OwnerInfo.color is a Color3 in Roblox; OwnerInfo.rgba is the
@@ -24,8 +25,12 @@ local Rules = require("./Rules")
 local Signal = require("./Signal")
 local WorldMap = require("./WorldMap")
 local Coop = require("../Net/Coop")
+local WarCards = require("../Data/WarCards") -- ours, round 5: war cards
 
 local F_FALLOUT = Defs.F_FALLOUT
+-- MicroProfiler labels (round 6 perf): what a tick's listeners cost (a no-op in Lune)
+local profilebegin: (string) -> () = (debug :: any).profilebegin or function(_: string) end
+local profileend: () -> () = (debug :: any).profileend or function() end
 
 local GameState = {}
 GameState.__index = GameState
@@ -42,6 +47,7 @@ local SIGNALS = {
 	"conquest", -- (conqueror, conquered, gold) Ev.CONQUEST: the gold the conqueror took
 	"reinforced", -- (owner, troops, ready_tick) the Arsenal's Reinforcements arrived
 	"bonus", -- (owner, tile, gold) Ev.BONUS: gold earned at a tile (a train's stop)
+	"cards_changed", -- (owner, what: "offer" | "pick" | "end" | "use") war cards: self.cards[owner] changed
 	"owner_spawned", -- (id, tile)
 	"structure_added", -- (sid)
 	"structure_changed", -- (sid, old_owner)
@@ -219,6 +225,14 @@ function GameState.new(world: any?)
 	self.nukes = {} :: { [number]: NukeInfo }
 	--- owner id -> the tick its next Reinforcements call is ready (Ev.REINFORCE; absent: now)
 	self.reinforce_ready = {} :: { [number]: number }
+	--- (ours, round 5) owner id -> its war card record (Data/WarCards; the Sim's, mirrored), and
+	--- whether the match deals war cards at all (its snapshot carries `cards`)
+	self.cards = {} :: { [number]: any }
+	self.cards_on = false
+	--- (agent N) owner id * 8192 + Defs.UNLOCK bit -> the tick that call / munition is ready again,
+	--- and owner id -> the tick its Commandos stop waiting for an attack (Ev.ARSENAL)
+	self.arsenal_ready = {} :: { [number]: number }
+	self.commandos_until = {} :: { [number]: number }
 	self.attacks = {} :: { [number]: AttackInfo }
 	--- key = min(a,b) * 1024 + max(a,b)
 	self.alliances = {} :: { [number]: boolean }
@@ -516,6 +530,32 @@ end
 
 function GameState.has_fallout(self: GameState, i: number): boolean
 	return i >= 0 and i < self.N and bit32.band(buffer.readu8(self.flags, i), F_FALLOUT) ~= 0
+end
+
+--- (ours, 2026-12-05, Core/SimFallout) Hot fallout: a fresh blast's, nothing may enter it yet.
+function GameState.is_hot(self: GameState, i: number): boolean
+	return i >= 0 and i < self.N and bit32.band(buffer.readu8(self.flags, i), Defs.F_HOT) ~= 0
+end
+
+--- Ash on the healing fringe (back to blank land within seconds).
+function GameState.is_healing(self: GameState, i: number): boolean
+	return i >= 0 and i < self.N and bit32.band(buffer.readu8(self.flags, i), Defs.F_HEAL) ~= 0
+end
+
+--- "hot" | "ash" | "heal" | nil (no fallout) for tile `i`.
+function GameState.fallout_stage(self: GameState, i: number): string?
+	if i < 0 or i >= self.N then
+		return nil
+	end
+	local f = buffer.readu8(self.flags, i)
+	if bit32.band(f, F_FALLOUT) == 0 then
+		return nil
+	elseif bit32.band(f, Defs.F_HOT) ~= 0 then
+		return "hot"
+	elseif bit32.band(f, Defs.F_HEAL) ~= 0 then
+		return "heal"
+	end
+	return "ash"
 end
 
 --- True when `id` owns a tile 4-adjacent to `i` (used for UI hints; the Sim validates for real).
@@ -841,6 +881,10 @@ function GameState.load_snapshot(self: GameState, snap: { [string]: any })
 	clear(self.units)
 	clear(self.nukes)
 	clear(self.reinforce_ready)
+	self.cards = WarCards.from_rows(snap.cards)
+	self.cards_on = snap.cards ~= nil
+	clear(self.arsenal_ready)
+	clear(self.commandos_until)
 	clear(self.shells)
 	clear(self.sam_missiles)
 	clear(self.attacks)
@@ -873,7 +917,8 @@ function GameState.load_snapshot(self: GameState, snap: { [string]: any })
 		if i % 65536 == 0 then
 			Coop.check()
 		end
-		if buffer.readu8(flags, i) == F_FALLOUT then
+		-- (ours, 2026-12-05: hot and healing fallout carry more bits: test the bit, SimFallout)
+		if bit32.band(buffer.readu8(flags, i), F_FALLOUT) ~= 0 then
 			fc += 1
 		end
 	end
@@ -948,10 +993,13 @@ function GameState.apply_delta(self: GameState, delta: { [string]: any })
 	self.tick = delta.t or (self.tick + 1)
 	local tiles = delta.tiles
 	if tiles ~= nil and #tiles > 0 then
+		profilebegin("CEC gs tiles")
 		self.tiles_changed:Fire(tiles, self:_apply_tiles(tiles))
+		profileend()
 	end
 	local fl = delta.flags
 	if fl ~= nil and #fl > 0 then
+		profilebegin("CEC gs flags")
 		local flags = self.flags
 		local fc = self.fallout_count
 		for _, v in fl do
@@ -965,20 +1013,25 @@ function GameState.apply_delta(self: GameState, delta: { [string]: any })
 		end
 		self.fallout_count = fc
 		self.flags_changed:Fire(fl)
+		profileend()
 	end
 	local stats = delta.stats
 	if stats ~= nil and #stats > 0 then
+		profilebegin("CEC gs stats")
 		self:_apply_stats(stats)
+		profileend()
 	end
 	table.clear(self._removed_now)
 	local evs = delta.ev
-	if evs ~= nil then
+	if evs ~= nil and #evs > 0 then
+		profilebegin("CEC gs events")
 		for _, e in evs do
 			local h = HANDLERS[e[1]]
 			if h ~= nil then
 				h(self, e)
 			end
 		end
+		profileend()
 	end
 	if next(self.shells) ~= nil then
 		local landed = {}
@@ -998,7 +1051,9 @@ function GameState.apply_delta(self: GameState, delta: { [string]: any })
 			end
 		end
 	end
+	profilebegin("CEC gs ticked")
 	self.ticked:Fire(self.tick)
+	profileend()
 end
 
 --- Applies one event array (e[1] = Ev id). Normally called by apply_delta.
@@ -1100,10 +1155,38 @@ HANDLERS[Ev.BONUS] = function(self, e)
 	self.bonus:Fire(e[2], e[3], e[4])
 end
 
+-- (ours, round 5) War cards: the Sim's card records, mirrored (Data/WarCards does each step).
+HANDLERS[Ev.CARD_OFFER] = function(self, e)
+	WarCards.on_offer(self.cards, e)
+	self.cards_changed:Fire(e[2], "offer")
+end
+
+HANDLERS[Ev.CARD] = function(self, e)
+	WarCards.on_pick(self.cards, e)
+	self.cards_changed:Fire(e[2], "pick")
+end
+
+HANDLERS[Ev.CARD_END] = function(self, e)
+	WarCards.on_end(self.cards, e, self.tick)
+	self.cards_changed:Fire(e[2], "end")
+end
+
+HANDLERS[Ev.CARD_USE] = function(self, e)
+	WarCards.on_use(self.cards, e)
+	self.cards_changed:Fire(e[2], "use")
+end
+
 --- The Arsenal's Reinforcements arrived for owner e[2]: when its next call is ready.
 HANDLERS[Ev.REINFORCE] = function(self, e)
 	self.reinforce_ready[e[2]] = e[4]
 	self.reinforced:Fire(e[2], e[3], e[4])
+end
+
+--- (agent N) An Arsenal call or munition of owner e[2] (unlock bit e[3]) was used: ready again at
+--- e[4]; Commandos wait for an attack until e[5].
+HANDLERS[Ev.ARSENAL] = function(self, e)
+	self.arsenal_ready[e[2] * 8192 + e[3]] = e[4]
+	self.commandos_until[e[2]] = e[5] or 0
 end
 
 HANDLERS[Ev.PHASE] = function(self, e)

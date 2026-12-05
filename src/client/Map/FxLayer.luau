@@ -66,7 +66,9 @@ FxLayer.BANNER_LIFT = 0.3
 FxLayer.GOLD_Y_OFFSET = 8 -- full-size tiles below the name
 FxLayer.GOLD_SIZE = 6 -- full-size tiles
 FxLayer.GOLD_MIN_PX = 15
-FxLayer.GOLD_FONT = Font.fromId(12187365977, Enum.FontWeight.Bold)
+-- (this fork) the UI's body face, Roboto (UITheme.BODY_FAMILY; upstream: Rubik). Same size at the same
+-- TextSize, so the layout is unchanged.
+FxLayer.GOLD_FONT = Font.new("rbxasset://fonts/families/Roboto.json", Enum.FontWeight.Bold)
 --- Income popups: lifetime, rise (full-size tiles a second), where it starts
 --- (tiles above the tile), the font (tiles; at least BONUS_MIN_PX on screen), the zoom (px per full-size
 --- tile) under which none are drawn, and how many may be up at once.
@@ -281,7 +283,16 @@ function FxLayer.destroy(self: any)
 	self.root:Destroy()
 end
 
-local function add(self: any, tile: number, r0: number, r1: number, dur: number, col: Color3, flash: boolean)
+local function add(
+	self: any,
+	tile: number,
+	r0: number,
+	r1: number,
+	dur: number,
+	col: Color3,
+	flash: boolean,
+	delay: number?
+)
 	local st = self._state
 	if st == nil or tile < 0 then
 		return
@@ -292,7 +303,8 @@ local function add(self: any, tile: number, r0: number, r1: number, dur: number,
 		v = tile // W + 0.5,
 		r0 = r0,
 		r1 = r1,
-		t0 = FrameClock.now(),
+		-- (round 5: `delay` s before it starts, for pulses one after another)
+		t0 = FrameClock.now() + (delay or 0),
 		dur = dur,
 		col = col,
 		flash = flash,
@@ -360,6 +372,108 @@ function FxLayer._warhead_debris(self: any, tile: number): boolean
 	return FxLayer.seeded_random(tile * 31 + 7) < p
 end
 
+--- (round 5, agent N) The looks of the Arsenal's new munitions, by Defs.N_*: f(self, tile, r) with
+--- `r` the blast radius in map tiles. Rings (add) are the whole kit: no new sprites to upload.
+FxLayer.EMP_COLOR = Color3.fromRGB(90, 230, 255)
+FxLayer.ERASER_COLOR = Color3.fromRGB(245, 244, 236)
+FxLayer.ORBITAL_COLOR = Color3.fromRGB(255, 92, 50)
+FxLayer.ORBITAL_CORE = Color3.fromRGB(255, 236, 190)
+FxLayer.PARA_COLOR = Color3.fromRGB(150, 230, 110)
+
+local function shake_near(self: any, tile: number, amount: number)
+	local cam = self.view.rig
+	local x, y = cam:tile_to_screen(tile)
+	if cam:on_screen(x, y, 200) then
+		cam:add_shake(amount)
+	end
+end
+
+local function centre_uv(self: any, tile: number): (number, number)
+	local st = self._state
+	local W = if st ~= nil then st.map.W or Defs.W else Defs.W
+	return tile % W + 0.5, tile // W + 0.5
+end
+
+--- A few tiles at `dist` around `tile`, evenly round (for rings of rings).
+local function around(self: any, tile: number, dist: number, n: number, turn: number): { number }
+	local st = self._state
+	if st == nil then
+		return {}
+	end
+	local W, H = st.map.W or Defs.W, st.map.H or Defs.H
+	local cx, cy = tile % W, tile // W
+	local out = {}
+	for i = 0, n - 1 do
+		local a = turn + i * 2 * math.pi / n
+		local x = math.clamp(math.floor(cx + math.cos(a) * dist + 0.5), 0, W - 1)
+		local y = math.clamp(math.floor(cy + math.sin(a) * dist + 0.5), 0, H - 1)
+		table.insert(out, y * W + x)
+	end
+	return out
+end
+
+FxLayer.ARSENAL_LOOKS = {
+	-- EMP: a cyan flash and three electric rings out to its reach, sparks round the edge
+	[Defs.N_EMP or 9] = function(self: any, tile: number, r: number)
+		local c = FxLayer.EMP_COLOR
+		add(self, tile, 0, r * 0.45, 0.5, Color3.new(0.85, 1, 1), true)
+		for i = 0, 2 do
+			add(self, tile, r * 0.1, r * (1.0 + 0.04 * i), 1.1, c, false, i * 0.28)
+		end
+		for i, t in around(self, tile, r * 0.8, 6, 0.4) do
+			add(self, t, 0, r * 0.12, 0.45, c, true, 0.3 + (i % 3) * 0.12)
+		end
+		local u, v = centre_uv(self, tile)
+		self:burst("sam", u, v)
+		shake_near(self, tile, 0.35)
+	end,
+	-- Eraser: a white-out disc that fades to nothing (blank land), a slow pale ring and a second wave
+	[Defs.N_ERASER or 10] = function(self: any, tile: number, r: number)
+		local c = FxLayer.ERASER_COLOR
+		add(self, tile, r * 0.2, r * 1.05, 1.8, c, true)
+		add(self, tile, 0, r * 1.25, 2.4, Color3.new(0.8, 0.82, 0.9), false, 0.25)
+		add(self, tile, r * 0.9, r * 0.1, 1.2, c, false, 0.9)
+		local u, v = centre_uv(self, tile)
+		self:burst("nuke", u, v)
+		shake_near(self, tile, 1.0)
+	end,
+	-- orbital laser: a white-hot core, a red-orange burn ring and scorch points, a fireball, fire
+	[Defs.N_ORBITAL or 11] = function(self: any, tile: number, r: number)
+		add(self, tile, 0, r * 0.5, 0.35, FxLayer.ORBITAL_CORE, true)
+		add(self, tile, r * 0.3, r * 1.1, 0.9, FxLayer.ORBITAL_COLOR, true, 0.08)
+		add(self, tile, r * 1.1, r * 1.3, 1.4, FxLayer.ORBITAL_COLOR, false, 0.2)
+		local u, v = centre_uv(self, tile)
+		self:burst("nuke", u, v)
+		local now = FrameClock.now()
+		for i, t in around(self, tile, r * 0.55, 5, 0.9) do
+			if #self._debris >= FxLayer.DEBRIS_MAX then
+				break
+			end
+			local du, dv = centre_uv(self, t)
+			table.insert(self._debris, {
+				u = du,
+				v = dv,
+				t0 = now,
+				row = FxLayer.BURSTS[if i % 2 == 0 then "fire" else "smoke_fire"],
+				life = FxLayer.DEBRIS_S * 0.6,
+				fade_in = FxLayer.DEBRIS_FADE_IN,
+				fade_out = FxLayer.DEBRIS_FADE_OUT,
+			})
+		end
+		shake_near(self, tile, 0.6)
+	end,
+	-- paratroopers: chutes coming down round the drop (small green pops one after another), then
+	-- the pocket's ring
+	[Defs.N_PARA or 12] = function(self: any, tile: number, r: number)
+		local c = FxLayer.PARA_COLOR
+		for i, t in around(self, tile, math.max(r * 0.7, 1.5), 5, 0.2) do
+			add(self, t, 0, math.max(r * 0.35, 1.2), 0.6, Color3.new(1, 1, 1), false, (i - 1) * 0.12)
+		end
+		add(self, tile, 0, math.max(r, 2.5) * 1.3, 1.0, c, true, 0.5)
+		shake_near(self, tile, 0.15)
+	end,
+}
+
 --- GameState.nuke_detonated(uid, kind, tile, radius, owner).
 function FxLayer.nuke(self: any, kind: number, tile: number, radius: number)
 	-- a MIRV splitting into its warheads: nothing (no look radius of its own; a
@@ -374,6 +488,12 @@ function FxLayer.nuke(self: any, kind: number, tile: number, radius: number)
 		if outer > 0 then
 			r = outer
 		end
+	end
+	-- (round 5, agent N) the new munitions' own looks
+	local own_look = FxLayer.ARSENAL_LOOKS[kind]
+	if own_look ~= nil then
+		own_look(self, tile, r)
+		return
 	end
 	-- a strike (a shell, an air strike, a slug; Data/Arsenal) is a small burst: no flash, no shake
 	-- for a shell, a nudge for the others
@@ -453,7 +573,7 @@ end
 function FxLayer.on_structure_removed(self: any, sid: number)
 	local st = self._state
 	local s = if st ~= nil then st.structures[sid] else nil
-	if s == nil or not (s.kind == Defs.S_DEFENSE or s.kind >= Defs.S_ARTILLERY) then
+	if s == nil or not Defs.capture_destroys(s.kind) then
 		return
 	end
 	local W = st.map.W or Defs.W
@@ -557,6 +677,7 @@ local function bonus_step(self: any, cam: any, now: number)
 		if g == nil then
 			local label = Instance.new("TextLabel")
 			label.Name = "Income"
+			label.AutoLocalize = false -- (ours: numbers only; Roblox's auto-translation looked at every new text, LocalizationService::attemptLocalization)
 			label.BackgroundTransparency = 1
 			label.AnchorPoint = Vector2.new(0.5, 0.5)
 			label.AutomaticSize = Enum.AutomaticSize.XY
@@ -648,6 +769,7 @@ local function pop_gui(self: any, n: number): PopGui
 	local flag = layer("Conquest", FxLayer.FLAG)
 	local gold = Instance.new("TextLabel")
 	gold.Name = "ConquestGold"
+	gold.AutoLocalize = false -- (ours: numbers only; Roblox's auto-translation looked at every new text, LocalizationService::attemptLocalization)
 	gold.BackgroundTransparency = 1
 	gold.AnchorPoint = Vector2.new(0.5, 0.5)
 	gold.AutomaticSize = Enum.AutomaticSize.XY
@@ -924,6 +1046,9 @@ function FxLayer.tick(self: any, _dt: number)
 		end
 		keep += 1
 		list[keep] = fx
+		if t < 0 then
+			continue -- (a pulse still waiting for its turn)
+		end
 		local x, y = cam:map_to_screen(fx.u, fx.v)
 		local e = 1 - (1 - t) ^ 3
 		local r = (fx.r0 + (fx.r1 - fx.r0) * e) * cam.scale

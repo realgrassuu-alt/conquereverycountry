@@ -1,6 +1,7 @@
 --!native
 -- Port of scripts/core/sim_structures.gd (SimStructures, mixin of the flattened Sim class).
--- Structures (city, port, factory, defense post, SAM, silo), the road network between economic
+-- Structures (city, port, factory, defense post, SAM, silo; the Arsenal's; ours: barracks and bank,
+-- which only count levels here: Sim._economy_tick reads them), the road network between economic
 -- structures, trucks, and the registry shared by every moving unit (boats, ships, trucks).
 -- Roads and trucks go by railroads, stations and trains in the names below (Rules too):
 -- a factory becomes a station and turns every city, port and factory within
@@ -568,6 +569,9 @@ function SimStructures.install(C)
 			return false
 		end
 		local cost = Rules.build_cost_kind(kind, self:cost_count(id, kind))
+		if self.cards_on then
+			cost = self:card_price(id, kind_name, cost) -- (ours, round 5: war cards)
+		end
 		if self.o_gold[id] < cost then
 			self:msg(id, Defs.MSG_INFO, string.format("Not enough gold for %s", a_an(struct_title(kind))))
 			return false
@@ -580,6 +584,9 @@ function SimStructures.install(C)
 				return false
 			end
 			self.o_gold[id] -= cost
+			if self.cards_on then
+				self:card_paid(id, kind_name)
+			end
 			self:upgrade_struct(s)
 			return true, true
 		end
@@ -596,6 +603,9 @@ function SimStructures.install(C)
 			return false
 		end
 		self.o_gold[id] -= cost
+		if self.cards_on then
+			self:card_paid(id, kind_name)
+		end
 		self:add_struct(kind, id, site)
 		return true
 	end
@@ -723,6 +733,7 @@ function SimStructures.install(C)
 			-- every city, port or factory (any owner) within trainStationMaxRange that has none.
 			self:_make_station(s)
 			for _, c in self:_factory_pull_order(self:_stations_near(t, true)) do
+				Coop.check() -- (ours: one station at a time in a local match's sliced step)
 				self:_make_station(c)
 			end
 		elseif (k == S_CITY or k == S_PORT) and self:_factory_near(t) then
@@ -802,8 +813,9 @@ function SimStructures.install(C)
 		end
 		-- Captured structures change hands, except defense posts, which
 		-- are destroyed. Tribes keep what they capture until they delete it (SimAI).
-		-- (the Arsenal's structures too: they work only for an owner with their unlock)
-		if nw == 0 or s.kind == S_DEFENSE or s.kind >= S_ARTILLERY then
+		-- (the Arsenal's structures too: they work only for an owner with their unlock; our
+		-- Barracks and Banks change hands like a City: Defs.capture_destroys)
+		if nw == 0 or Defs.capture_destroys(s.kind) then
 			self:destroy_struct(s)
 			if old > 0 and nw > 0 then
 				self:msg(
@@ -992,14 +1004,15 @@ function SimStructures.install(C)
 		local rmin2 = self.R.ROAD_MIN_TILES * self.R.ROAD_MIN_TILES
 		local max_path = self.R.RAIL_MAX_PATH
 		for _, e in self:_stations_near(s.tile) do
+			-- (a local match's step runs as a Coop job spread over frames: Session._local_process.
+			-- A factory finishing makes every city and port in range a station, each routing its
+			-- railroads here: 80 searches, 26 ms of one tick on a Mac (a solo World match, 2026-10-30).
+			-- Ours: checked before the hop test too, a skipped station's hop search included)
+			Coop.check()
 			local n: Struct = e[2]
 			if n == s or e[1] <= rmin2 or self:_hops(n, s, Rules.RAIL_LINK_HOPS) ~= -1 then
 				continue
 			end
-			-- (a local match's step runs as a Coop job spread over frames: Session._local_process.
-			-- A factory finishing makes every city and port in range a station, each routing its
-			-- railroads here: 80 searches, 26 ms of one tick on a Mac (a solo World match, 2026-10-30))
-			Coop.check()
 			local path = self:rail_path(s.tile, n.tile)
 			if #path > 0 and #path < max_path then
 				self:_add_rail(s.sid, n.sid, path)
@@ -1304,6 +1317,11 @@ function SimStructures.install(C)
 				break
 			end
 			expanded += 1
+			-- (ours: a long railroad search may stop here and go on next frame in a local match; every 256
+			-- nodes: 3-6 us a node here, so 2048 left 6-7 ms stretches in a factory's rail links, 512 up to 3.4)
+			if expanded % 256 == 0 then
+				Coop.check()
+			end
 			if expanded > 60000 or readu8(ofb, full(node)) == 0x9F then
 				if expanded > 60000 then
 					break

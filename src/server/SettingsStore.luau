@@ -30,7 +30,11 @@ local DsGate = require("./DsGate")
 
 local SettingsStore = {}
 
-SettingsStore.STORE_NAME = "AirfrontSettings_v1"
+-- (this fork: a store of its own. This universe ran RoPlague, which kept the same sections under
+-- "AirfrontSettings_v1": its players' `stats.matches` and `ui.tutorial` made this game take every
+-- returning RoPlague player for a veteran: no tutorial on their first match here (Data/Tutorial.is_new),
+-- analytics counting them as "6th+ match". Bought things live in the Purchases store, which is kept.)
+SettingsStore.STORE_NAME = "CecSettings_v1"
 SettingsStore.FLUSH_SEC = 12
 SettingsStore.MAX_SECTIONS = SettingsMod.MAX_SECTIONS
 SettingsStore.MAX_KEYS = SettingsMod.MAX_KEYS

@@ -256,6 +256,8 @@ function BuildButton.hint_spec(self): { [string]: any }
 			then UITheme.core("Rules").reinforce_troops(o.troops or 0, o.max_troops or 0)
 			else 0
 		table.insert(rows, { "Brings", UITheme.fmt_troops(troops) .. " troops", UITheme.TEXT })
+	elseif self.kind == "commandos" then
+		table.insert(rows, { "Power", "2x for your next attack", UITheme.TEXT }) -- (agent N, round 5)
 	elseif not nuke then
 		table.insert(rows, { "Owned", tostring(self._owned), UITheme.TEXT })
 	else
@@ -267,6 +269,10 @@ function BuildButton.hint_spec(self): { [string]: any }
 		rows = {}
 		if item.stars ~= nil then
 			table.insert(rows, { "Unlock", UICtx.commas(item.stars) .. " Stars", UITheme.GOLD })
+		elseif item.campaign ~= nil then
+			-- (agent N, round 5: a campaign reward)
+			local how = UICtx.data("Arsenal").CAMPAIGN_TEXT[item.campaign] or "Play the campaign"
+			table.insert(rows, { "Unlock", how, UITheme.GOLD })
 		end
 	end
 	local spec: { [string]: any } = {
@@ -281,7 +287,7 @@ function BuildButton.hint_spec(self): { [string]: any }
 		spec.hint_color = UITheme.GOLD
 		spec.hint_icon = "lock"
 	elseif self._av.ok then
-		spec.hint = if self.kind == "reinforce"
+		spec.hint = if self.kind == "reinforce" or self.kind == "commandos"
 			then "Click to call them in"
 			elseif nuke then "Click, then pick a target"
 			else "Click, then choose a spot on your land"
@@ -318,13 +324,15 @@ local function place_text(
 	col
 )
 	local sc = UITheme.scale
-	local ts = UITheme.text_size(size)
-	t.FontFace = UITheme.font(weight)
+	-- (this fork) the face by weight, as a Label picks it: costs and hotkeys in the display face
+	local fk = UITheme.face_of(weight)
+	local ts = UITheme.text_size(size, fk)
+	t.FontFace = UITheme.face_font(weight, fk)
 	t.TextSize = ts
 	t.Text = s
 	t.TextXAlignment = align
-	local ww = if w > 0 then w else UITheme.measure_text(s, size, weight) + 2
-	local top_px = math.floor(baseline * sc + 0.5) - math.floor(ts * UITheme.RBX_BASELINE + 0.5)
+	local ww = if w > 0 then w else UITheme.measure_text(s, size, weight, 0, false, fk) + 2
+	local top_px = math.floor(baseline * sc + 0.5) - math.floor(ts * UITheme.baseline(fk) + 0.5)
 	t.Position = UDim2.fromOffset(math.floor(x * sc + 0.5), top_px)
 	t.Size = UDim2.fromOffset(math.floor(ww * sc + 0.5), ts)
 	t.TextColor3 = UITheme.color3(col)
@@ -342,8 +350,9 @@ function BuildButton._redraw(self)
 	local locked = self._av.locked == true
 	local arsenal_locked = self._av.arsenal ~= nil
 	local nuke = R.is_nuke(self.kind)
-	local bg: any = UITheme.rgba(1, 1, 1, 0.035)
-	local border: any = UITheme.rgba(1, 1, 1, 0.07)
+	-- (this fork) console slots: a slate face with the hairline edge; the accent edge when chosen
+	local bg: any = UITheme.c(UITheme.RAISED, 0.92)
+	local border: any = UITheme.EDGE
 	if arsenal_locked then
 		bg = UITheme.c(UITheme.GOLD, 0.05)
 		border = UITheme.c(UITheme.GOLD, 0.28)
@@ -353,11 +362,11 @@ function BuildButton._redraw(self)
 		border = UITheme.c(UITheme.RED, 0.22)
 	end
 	if self._hover then
-		bg = if not nuke then UITheme.rgba(1, 1, 1, 0.1) else UITheme.c(UITheme.RED, 0.16)
-		border = UITheme.LINE_2
+		bg = if not nuke then UITheme.c(UITheme.RAISED_HI, 0.95) else UITheme.c(UITheme.RED, 0.18)
+		border = UITheme.c(UITheme.AMBER, 0.55)
 	end
 	if self.button_pressed or (self._hover and self._down) then
-		bg = UITheme.rgba(1, 1, 1, 0.05)
+		bg = UITheme.c(UITheme.RAISED_LO, 0.95)
 	end
 	if self.active then
 		bg = UITheme.c(UITheme.AMBER, 0.2)
@@ -398,7 +407,7 @@ function BuildButton._redraw(self)
 
 	local fs = math.max(11, UITheme.min_font_size)
 	local c = self._av.cost or 0
-	local ctext = if c > 0 then UITheme.fmt_cost(c) elseif c == 0 then "FREE" else "-"
+	local ctext = if c > 0 then UITheme.fmt_cost(c) elseif c == 0 then "Free" else "-"
 	local ccol: any = UITheme.GOLD
 	if locked then
 		ccol = UITheme.c(UITheme.TEXT_3, 0.8)
@@ -457,9 +466,9 @@ function BuildButton._redraw(self)
 			0,
 			Enum.TextXAlignment.Left,
 			9,
-			600,
+			700,
 			self.hotkey,
-			UITheme.c(UITheme.TEXT_3, 0.9)
+			UITheme.c(UITheme.AMBER, 0.75)
 		)
 	else
 		self._hk.Visible = false
@@ -475,7 +484,7 @@ function BuildButton._redraw(self)
 			Enum.TextXAlignment.Right,
 			bfs,
 			600,
-			"×" .. tostring(self._owned),
+			"x" .. tostring(self._owned),
 			UITheme.c(UITheme.TEXT_2, 0.9)
 		)
 	else

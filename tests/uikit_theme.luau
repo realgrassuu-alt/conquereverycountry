@@ -44,14 +44,38 @@ assert(T.luminance(dark) > T.luminance(Color3.new(0.1, 0.1, 0.2)), "owner_ui_col
 eq(T.msg_color(3), T.RED, "msg_color alert")
 eq(T.msg_icon(4), "alliance", "msg_icon alliance")
 
--- metrics: Godot tnum template widths (verified against the font with fontTools)
-eq(T.text_width("888.8M", 20, 700), 76, "text_width 888.8M")
-eq(T.text_width("8888.8M", 20, 700), 89, "text_width 8888.8M")
-eq(T.text_width("/ 888.8M", 13, 500), 57, "text_width cap")
-eq(T.text_width("+888.8K/s", 11, 700), 59, "text_width rate")
-eq(T.text_width("888.8M at war", 11, 700), 79, "text_width at war")
-eq(T.text_width("8:88:88", 20, 700), 78, "text_width clock")
-eq(T.text_width("TROOPS", 11, 700), 45, "text_width TROOPS")
+-- the default preset (2026-12-04, the owner's pick): "clean" = the light preset's shapes and Builder Sans
+-- in upstream's own dark colour template
+eq(T.DEFAULT_STYLE, "clean", "default preset")
+eq(T.style_id, "clean", "the session's preset")
+eq(T.STYLE_ORDER[1], "clean", "clean first in the order")
+assert(math.abs(T.alpha(T.GLASS) - 0.84) < 1e-6, "clean: upstream glass alpha")
+assert(math.abs(T.color3(T.GLASS).B - 0.149) < 1e-6, "clean: upstream glass navy")
+assert(math.abs(T.AMBER.G - 0.71) < 1e-6, "clean: upstream amber")
+eq(T.R_LG, 10, "clean: soft radius")
+eq(T.BODY_FAMILY, T.DISPLAY_FAMILY, "clean: one family (Builder Sans)")
+assert(T.STYLES.console ~= nil and T.apply_style("console"), "console still there")
+
+-- metrics: tnum template widths. This fork (2026-12-03, the console look) draws text in two faces
+-- (measured in Studio: UITheme FACE_ADV): weight 700 and up in the display face (Titillium Web, its
+-- figures 37.2 px at TextSize 100), lighter text in the body face (Roboto).
+eq(T.text_width("888.8M", 20, 700), 72, "text_width 888.8M")
+eq(T.text_width("8888.8M", 20, 700), 84, "text_width 8888.8M")
+eq(T.text_width("/ 888.8M", 13, 500), 52, "text_width cap")
+eq(T.text_width("+888.8K/s", 11, 700), 51, "text_width rate")
+eq(T.text_width("888.8M at war", 11, 700), 74, "text_width at war")
+eq(T.text_width("8:88:88", 20, 700), 71, "text_width clock")
+eq(T.text_width("Troops", 11, 700), 35, "text_width Troops")
+-- upstream's Rubik numbers (verified against the font with fontTools) still come from its own face
+eq(T.text_width("TROOPS", 11, 700, nil, "rubik"), 45, "text_width TROOPS in Rubik")
+-- the faces: heavy labels draw in the display face, UITheme.font is the body face
+eq(T.face_of(800), "display", "800 is display")
+eq(T.face_of(700), "display", "700 is display")
+eq(T.face_of(600), "body", "600 is body")
+eq(T.face_of(900, "body"), "body", "a label can ask for the body face")
+eq(T.face_weight(500, "body"), 500, "Roboto Medium")
+eq(T.face_weight(800, "display"), 700, "Titillium Web has no 800: Bold")
+eq(T.face_weight(900, "display"), 900, "Titillium Web Black")
 -- line heights (FreeType-rounded ascent + descent, as the original's layout)
 eq(T.line_height(10), 13, "line_height 10")
 eq(T.line_height(11), 14, "line_height 11")
@@ -68,7 +92,18 @@ local st = T.flat(T.GLASS, T.R_LG, T.LINE, 1, 16, 12)
 local l1, t1, r1, b1 = T.margins(st)
 assert(l1 == 16 and t1 == 12 and r1 == 16 and b1 == 12, "margins")
 local th = T.theme()
-assert(th.PrimaryButton.styles.normal.bw_bottom == 3, "primary lip")
+assert((th.PrimaryButton.styles.normal.bw_bottom or 0) == 0, "the console's buttons have no lip")
+assert(th.CloseButton ~= nil and th.CloseButton.styles.normal.radius == T.R_SM, "the square close button")
+assert(T.raw_ts(20, nil) == 20, "raw_ts: no font, as is")
 assert(th.ChipButton.font_size == 13, "chip font size")
+
+-- back to the session's preset; every preset builds a theme
+for _, id in T.STYLE_ORDER do
+	assert(T.apply_style(id), "apply " .. id)
+	local t = T.theme()
+	assert(t.PrimaryButton ~= nil and t.CloseButton ~= nil, "theme of " .. id)
+end
+assert(T.apply_style("clean") and T.style_id == "clean", "back to clean")
+eq(T.apply_style("nope"), false, "unknown preset")
 
 print("uikit_theme ok")

@@ -1,6 +1,7 @@
 --!strict
 -- TeleportService wrapper for public lobbies: reserve a match server, send players to it, send them
--- back to a hub (a public server of the same place). Teleports cannot run in Studio: there `studio`
+-- back to a hub (a public server of the hub place). OURS (2026-12-04): the match server is made in the
+-- PLAY place and the way back goes to the HUB place (`Data/Places`); upstream used one place for both. Teleports cannot run in Studio: there `studio`
 -- returns stand-ins (a fake reserved server; `send` reports "studio" so the caller can run the match
 -- on the same server instead).
 -- `stamp(players, data?) -> data` (server/Handoff) adds the id under which the players' records follow
@@ -17,7 +18,7 @@ Teleports.RETRIES = 3
 --- "already in progress" — 600 warnings a day).
 Teleports.PENDING_S = 20
 
-function Teleports.live(place_id: number, stamp: ((any, any) -> any)?)
+function Teleports.live(match_place: number, hub_place: number, stamp: ((any, any) -> any)?)
 	local t = {}
 	local pending: { [Player]: number } = {}
 	TeleportService.TeleportInitFailed:Connect(function(player: Player)
@@ -28,7 +29,7 @@ function Teleports.live(place_id: number, stamp: ((any, any) -> any)?)
 	end)
 
 	function t.reserve(): (string, string)
-		local code, psid = TeleportService:ReserveServer(place_id)
+		local code, psid = TeleportService:ReserveServer(match_place)
 		return code, psid
 	end
 
@@ -39,7 +40,7 @@ function Teleports.live(place_id: number, stamp: ((any, any) -> any)?)
 		local last: any = nil
 		for attempt = 1, Teleports.RETRIES do
 			local ok, err = pcall(function()
-				TeleportService:TeleportAsync(place_id, players, opts)
+				TeleportService:TeleportAsync(match_place, players, opts)
 			end)
 			if ok then
 				return true, nil
@@ -69,9 +70,9 @@ function Teleports.live(place_id: number, stamp: ((any, any) -> any)?)
 			if d ~= nil then
 				local opts = Instance.new("TeleportOptions")
 				opts:SetTeleportData(d)
-				TeleportService:TeleportAsync(place_id, list, opts)
+				TeleportService:TeleportAsync(hub_place, list, opts)
 			else
-				TeleportService:TeleportAsync(place_id, list)
+				TeleportService:TeleportAsync(hub_place, list)
 			end
 		end)
 		if not ok then
@@ -107,11 +108,14 @@ function Teleports.studio()
 	return t
 end
 
-function Teleports.for_place(place_id: number, stamp: ((any, any) -> any)?)
+--- `place_id` = this server's place; `Places` (Data/Places) says where matches and hubs are.
+function Teleports.for_place(place_id: number, stamp: ((any, any) -> any)?, places: any?)
 	if RunService:IsStudio() then
 		return Teleports.studio()
 	end
-	return Teleports.live(place_id, stamp)
+	local match_place = if places ~= nil then places.match_place(place_id) else place_id
+	local hub_place = if places ~= nil then places.hub_place(place_id) else place_id
+	return Teleports.live(match_place, hub_place, stamp)
 end
 
 return Teleports

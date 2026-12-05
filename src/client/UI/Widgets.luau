@@ -216,6 +216,24 @@ function W.guard(site: string, fn: (...any) -> ...any, ...: any): boolean
 end
 local guard = W.guard
 
+-- MicroProfiler labels (round 6 perf): a no-op where `debug.profilebegin` does not exist (Lune). Cheap
+-- enough to leave in: the per-frame UI work shows up by name ("ui <site>") next to the Session's "CEC".
+local profilebegin: (string) -> () = (debug :: any).profilebegin or function(_: string) end
+local profileend: () -> () = (debug :: any).profileend or function() end
+W.profilebegin = profilebegin
+W.profileend = profileend
+
+--- W.guard under a MicroProfiler label named after the site (per-frame / per-second UI work).
+function W.pguard(site: string, fn: (...any) -> ...any, ...: any): boolean
+	profilebegin(site)
+	local ok, err = xpcall(fn, traceback, ...)
+	profileend()
+	if not ok then
+		W.report_error(site, err)
+	end
+	return ok
+end
+
 local function flush_root(r)
 	r:_flush()
 end
@@ -234,7 +252,9 @@ end
 
 --- Run tweens, processing nodes, timers and deferred calls, then lay out dirty trees.
 --- Kit CPU cost per frame (ms, exponential average) and the last frame's flush cost.
-W.stats = { step_ms = 0.0, max_ms = 0.0, flush_ms = 0.0 }
+-- (round 6: full_layouts = whole-tree layouts; forced_layouts = those a size query asked for in the
+-- middle of a frame, outside the kit's own end-of-frame flush)
+W.stats = { step_ms = 0.0, max_ms = 0.0, flush_ms = 0.0, full_layouts = 0, forced_layouts = 0, in_frame_flush = false }
 
 function W.step(dt: number)
 	local t0 = os.clock()
@@ -257,6 +277,7 @@ function W._step(dt: number)
 	W.time += dt
 	if #_deferred > 0 then
 		-- swap the buffers: calls deferred while these run go to the next frame
+		profilebegin("ui kit deferred")
 		local list = _deferred
 		_deferred = _deferred_run
 		_deferred_run = list
@@ -264,8 +285,10 @@ function W._step(dt: number)
 			guard("deferred call", list[i])
 		end
 		table.clear(list)
+		profileend()
 	end
 	if #_timers > 0 then
+		profilebegin("ui kit timers")
 		local now = W.time
 		local due = _due
 		for i = #_timers, 1, -1 do
@@ -283,9 +306,11 @@ function W._step(dt: number)
 			due[i] = nil
 			guard("timer", t.fn)
 		end
+		profileend()
 	end
 	local nt = #_tweens
 	if nt > 0 then
+		profilebegin("ui kit tweens")
 		-- Tweens created while stepping are appended past `nt` and start next frame (as before);
 		-- finished ones are compacted afterwards, so indices are stable during the loop.
 		for i = 1, nt do
@@ -305,6 +330,7 @@ function W._step(dt: number)
 		for i = #_tweens, j + 1, -1 do
 			_tweens[i] = nil
 		end
+		profileend()
 	end
 	if next(_process) ~= nil then
 		local list = _proc_list
@@ -315,11 +341,17 @@ function W._step(dt: number)
 			local n = list[i]
 			list[i] = nil
 			if _process[n] and not n._freed then
+				profilebegin(n._plabel or "ui _process")
 				guard("_process", process_node, n, dt)
+				profileend()
 			end
 		end
 	end
+	profilebegin("ui kit layout")
+	W.stats.in_frame_flush = true
 	flush_all()
+	W.stats.in_frame_flush = false
+	profileend()
 end
 
 --- Start the kit's own frame driver (idempotent). UIRoot may instead call Widgets.step(dt)
@@ -684,6 +716,13 @@ end
 function Control.set_process(self, on: boolean)
 	if on and self._process then
 		_process[self] = true
+		if rawget(self, "_plabel") == nil then
+			-- (the MicroProfiler label of its per-frame step: "ui <Module>._process", from the module the
+			-- method lives in; worked out once)
+			local src = debug.info(self._process, "s") or ""
+			src = string.gsub(src, "%.luau?$", "")
+			self._plabel = "ui " .. (string.match(src, "([%w_]+)$") or "node") .. "._process"
+		end
 	else
 		_process[self] = nil
 	end
@@ -1480,7 +1519,16 @@ function Root._flush(self)
 	end
 	self._dirty = false
 	self.size = self.vp
+	-- (round 6 perf: the whole visible tree is laid out again; nested under whoever asked for it when a
+	-- size query flushed it mid-frame)
+	profilebegin("ui layout full")
+	local stats = W.stats
+	stats.full_layouts += 1
+	if not stats.in_frame_flush then
+		stats.forced_layouts += 1
+	end
 	self:_sort_tree()
+	profileend()
 end
 
 function Root.destroy(self)
@@ -1554,6 +1602,9 @@ function StyleView._drop(self, key: string)
 	local i = self.inst[key]
 	if i then
 		self.node:_drop_part(i)
+		for _, d in i:GetDescendants() do
+			self.node:_drop_part(d)
+		end
 		i:Destroy()
 		self.inst[key] = nil
 	end
@@ -1567,6 +1618,65 @@ end
 function StyleView.clear(self)
 	for k in pairs(self.inst) do
 		self:_drop(k)
+	end
+end
+
+--- (this fork) The gloss and pattern children of a style's face `bg` (w x h render px, corner rpx).
+function StyleView._overlays(self, bg: Frame, st, w: number, h: number, rpx: number)
+	local node = self.node
+	local g = bg:FindFirstChild("Gloss") :: Frame?
+	if (st.gloss or 0) > 0 then
+		if g == nil then
+			local f = Instance.new("Frame")
+			f.Name = "Gloss"
+			f.BorderSizePixel = 0
+			f.BackgroundColor3 = Color3.new(1, 1, 1)
+			f.Active = false
+			local gr = Instance.new("UIGradient")
+			gr.Rotation = 90
+			gr.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0.0, 0.0),
+				NumberSequenceKeypoint.new(0.46, 0.45),
+				NumberSequenceKeypoint.new(0.5, 1.0),
+				NumberSequenceKeypoint.new(1.0, 1.0),
+			})
+			gr.Parent = f
+			Instance.new("UICorner").Parent = f
+			f.Parent = bg
+			g = f
+		end
+		local gf = g :: Frame
+		gf.Size = UDim2.fromOffset(w, h)
+		gf.Position = UDim2.fromOffset(0, 0);
+		(gf:FindFirstChildOfClass("UICorner") :: UICorner).CornerRadius = UDim.new(0, rpx)
+		node:_part(gf, "BackgroundTransparency", st.gloss)
+	elseif g ~= nil then
+		node:_drop_part(g)
+		g:Destroy()
+	end
+	local t = bg:FindFirstChild("Pattern") :: ImageLabel?
+	if st.texture ~= nil and (st.tex_alpha or 0) > 0 then
+		if t == nil then
+			local im = Instance.new("ImageLabel")
+			im.Name = "Pattern"
+			im.BorderSizePixel = 0
+			im.BackgroundTransparency = 1
+			im.Active = false
+			Instance.new("UICorner").Parent = im
+			im.Parent = bg
+			if not UITheme.paint_pattern(im, st.texture) then
+				im.Visible = false
+			end
+			t = im
+		end
+		local tf = t :: ImageLabel
+		tf.Size = UDim2.fromOffset(w, h)
+		tf.Position = UDim2.fromOffset(0, 0);
+		(tf:FindFirstChildOfClass("UICorner") :: UICorner).CornerRadius = UDim.new(0, rpx)
+		node:_part(tf, "ImageTransparency", st.tex_alpha)
+	elseif t ~= nil then
+		node:_drop_part(t)
+		t:Destroy()
 	end
 end
 
@@ -1592,12 +1702,21 @@ function StyleView.render(self)
 			return
 		end
 	end
-	local rpx = math.min(math.floor(st.radius * s + 0.5), math.floor(math.min(w, h) / 2))
+	-- (this fork) the console has small sharp corners: a "pill" (radius 999) is cut to MAX_R unless the
+	-- style asks to stay round (st.round: a dot, an avatar)
+	local radius = st.radius
+	if not (st :: any).round then
+		radius = math.min(radius, UITheme.MAX_R)
+	end
+	local rpx = math.min(math.floor(radius * s + 0.5), math.floor(math.min(w, h) / 2))
 	local z = self.z
-	-- shadow
+	-- (this fork) a pressed control's face drawn this far down, inside its rect
+	local dpx = math.floor((st.dy or 0) * s + 0.5)
+	-- shadow: a soft 9-slice (upstream's)
+	self:_drop("hard")
 	if st.shadow and st.shadow.size > 0 then
 		local f = st.shadow.size
-		local e = shadow_for(math.min(st.radius, math.min(w, h) / s / 2), f)
+		local e = shadow_for(math.min(radius, math.min(w, h) / s / 2), f)
 		if e then
 			local img = self:_get("shadow", "ImageLabel") :: ImageLabel
 			local fpx = f * s
@@ -1606,7 +1725,7 @@ function StyleView.render(self)
 			local c = e.slice or (e.feather + e.radius)
 			img.SliceCenter = Rect.new(c, c, e.size - c, e.size - c)
 			img.SliceScale = fpx / e.feather
-			img.ImageColor3 = Color3.new(0.0, 0.01, 0.04)
+			img.ImageColor3 = st.shadow.color or Color3.new(0.0, 0.01, 0.02)
 			img.Size = UDim2.fromOffset(w + 2 * fpx, h + 2 * fpx)
 			img.Position = UDim2.fromOffset(ox - fpx, oy - fpx + st.shadow.offset_y * s)
 			img.ZIndex = z
@@ -1620,11 +1739,11 @@ function StyleView.render(self)
 	local has_bg = st.draw_center and st.bg.alpha > 0.001
 	local has_border = st.bw > 0 and st.border.alpha > 0.001
 	if lip > 0 then
-		-- Bottom "lip": the border colour under a shorter fill (PrimaryButton).
+		-- Bottom "lip": the border colour under a shorter fill.
 		local outer = self:_get("lip", "Frame") :: Frame
 		outer.BackgroundColor3 = st.border.color
-		outer.Size = UDim2.fromOffset(w, h)
-		outer.Position = UDim2.fromOffset(ox, oy)
+		outer.Size = UDim2.fromOffset(w, h - dpx)
+		outer.Position = UDim2.fromOffset(ox, oy + dpx)
 		outer.ZIndex = z + 1
 		outer.Parent = node.gui
 		node:_part(outer, "BackgroundTransparency", st.border.alpha)
@@ -1638,8 +1757,8 @@ function StyleView.render(self)
 		local bg = self:_get("bg", "Frame") :: Frame
 		local lpx = math.floor(lip * s + 0.5)
 		bg.BackgroundColor3 = st.bg.color
-		bg.Size = UDim2.fromOffset(w, h - lpx)
-		bg.Position = UDim2.fromOffset(ox, oy)
+		bg.Size = UDim2.fromOffset(w, h - lpx - dpx)
+		bg.Position = UDim2.fromOffset(ox, oy + dpx)
 		bg.ZIndex = z + 2
 		bg.Parent = node.gui
 		node:_part(bg, "BackgroundTransparency", if has_bg then st.bg.alpha else 0)
@@ -1664,8 +1783,46 @@ function StyleView.render(self)
 			node:_drop_part(stroke)
 			stroke:Destroy()
 		end
+		-- (this fork: a style preset's treatment, UITheme.treat) a white sheen over the top half and a
+		-- tiled pattern, over the face (children of it: they draw above it, under the label)
+		StyleView._overlays(self, bg, st, w, h - lpx - dpx, rpx)
 	else
 		self:_drop("bg")
+	end
+	-- (this fork) an optional outline around the whole shape, lip included, over the fill
+	local ow = st.ow or 0
+	if ow > 0 and st.outline ~= nil and st.outline.alpha > 0.001 then
+		local ol = self:_get("ol", "Frame") :: Frame
+		ol.BackgroundTransparency = 1
+		ol.Size = UDim2.fromOffset(w, h - dpx)
+		ol.Position = UDim2.fromOffset(ox, oy + dpx)
+		ol.ZIndex = z + 3
+		ol.Parent = node.gui
+		local oc = ol:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
+		oc.CornerRadius = UDim.new(0, rpx)
+		oc.Parent = ol
+		local k = ol:FindFirstChildOfClass("UIStroke")
+		if k == nil then
+			k = Instance.new("UIStroke")
+			k.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			pcall(function()
+				(k :: any).BorderStrokePosition = Enum.BorderStrokePosition.Inner
+			end)
+			k.LineJoinMode = Enum.LineJoinMode.Round
+			k.Parent = ol
+		end
+		k.Color = st.outline.color
+		k.Thickness = math.max(1, math.floor(ow * s + 0.5))
+		node:_part(k, "Transparency", st.outline.alpha)
+	else
+		local ol = self.inst["ol"]
+		if ol ~= nil then
+			local k = ol:FindFirstChildOfClass("UIStroke")
+			if k ~= nil then
+				node:_drop_part(k)
+			end
+		end
+		self:_drop("ol")
 	end
 end
 
@@ -1945,6 +2102,23 @@ function ColorRect.set_color(self, col)
 	self:_part(self.gui, "BackgroundTransparency", UITheme.alpha(col))
 end
 
+-- --- Shade (this fork) -----------------------------------------------------------------------------------
+
+--- A ColorRect that takes every press on it: its Roblox object is a TextButton. A Frame, Active or
+--- not, lets a press through to a GuiButton drawn under it; only a button takes it. Found 2026-12-03:
+--- with a window open, a press on its dim (a ColorRect then) joined the public match whose card lay
+--- under it, and opened another window under the first. For a window's dim and anything else that
+--- must stop presses from reaching what it covers.
+local Shade = class(ColorRect)
+W.Shade = Shade
+
+function Shade.new(col)
+	local self = new_of(Shade)
+	Control._init(self, "TextButton")
+	self:set_color(col)
+	return self
+end
+
 -- --- Icon (TextureRect with a UiIcons glyph) ----------------------------------------------------------------
 
 local Icon = class(Control)
@@ -2002,6 +2176,10 @@ function Label._init_label(self, text: string?)
 	self.weight = 500
 	self.spacing = 0
 	self.tabular = false
+	--- (this fork) the face: nil = by weight (UITheme.face_of: display at 800+), "body" | "display"
+	self.face = nil
+	--- (this fork) a rim around the glyphs: { color, width } (logical px) or nil
+	self.stroke = nil
 	self.color = UITheme.TEXT
 	self.horizontal_alignment = W.ALIGN_LEFT
 	self.vertical_alignment = W.VALIGN_TOP
@@ -2024,8 +2202,23 @@ function Label.set_text(self, s: string)
 		return
 	end
 	self.text = s
+	-- (this fork, perf) a text with figures that keeps changing is a clock or a count: see _localize
+	if string.find(s, "%d") then
+		self._live = (self._live or 0) + 1
+	end
 	if self:_min_depends_on_text() then
-		self:update_minimum_size()
+		-- (round 6 perf, agent R) a new text that measures the same (a clock, a count, a status of the
+		-- same width) changes no layout: measure it now and only invalidate when the size moved. Every
+		-- such change made the kit lay the whole UI tree out again.
+		local old = self._min_cache
+		if old ~= nil and not self._min_dirty and self._min_gen == _scale_gen then
+			self._min_dirty = true
+			if self:get_combined_minimum_size() ~= old then
+				self:update_minimum_size()
+			end
+		else
+			self:update_minimum_size()
+		end
 	end
 	self:_redraw()
 end
@@ -2042,6 +2235,32 @@ function Label.set_font(self, weight: number, spacing: number?)
 	self.weight = weight
 	self.spacing = spacing or 0
 	self:update_minimum_size()
+	self:_redraw()
+end
+
+--- (this fork) The face this label draws in: "body" (Nunito), "display" (Fredoka One) or nil (by
+--- weight: display at UITheme.AUTO_DISPLAY_WEIGHT and heavier).
+function Label.set_face(self, face: string?)
+	if self.face == face then
+		return
+	end
+	self.face = face
+	self:update_minimum_size()
+	self:_redraw()
+end
+
+--- The face the label draws in now.
+function Label._face(self): string
+	return UITheme.face_of(self.weight, self.face)
+end
+
+--- (this fork) A rim around the glyphs (display text on coloured tokens); nil removes it.
+function Label.set_stroke(self, col, width: number?)
+	if col == nil then
+		self.stroke = nil
+	else
+		self.stroke = { color = col, width = width or 1.5 }
+	end
 	self:_redraw()
 end
 
@@ -2088,7 +2307,7 @@ function Label._get_minimum_size(self): Vector2
 	local lh = UITheme.line_height(self.font_size)
 	if self.autowrap then
 		local w = if self.size.X > 0 then self.size.X else self.custom_minimum_size.X
-		return Vector2.new(0, UITheme.wrapped_height(self.text, self.font_size, self.weight, math.max(w, 1)))
+		return Vector2.new(0, UITheme.wrapped_height(self.text, self.font_size, self.weight, math.max(w, 1), self:_face()))
 	end
 	local lines = string.split(self.text, "\n")
 	local h = lh * math.max(1, #lines)
@@ -2098,7 +2317,10 @@ function Label._get_minimum_size(self): Vector2
 	local w = 0
 	local glyphs = self:_use_glyphs()
 	for _, line in ipairs(lines) do
-		w = math.max(w, UITheme.measure_text(line, self.font_size, self.weight, self.spacing, glyphs and self.tabular))
+		w = math.max(
+			w,
+			UITheme.measure_text(line, self.font_size, self.weight, self.spacing, glyphs and self.tabular, self:_face())
+		)
 	end
 	return Vector2.new(w, h)
 end
@@ -2122,6 +2344,25 @@ end
 
 function Label._restyle(self)
 	self:_redraw()
+end
+
+--- (this fork, perf) Whether Roblox's auto-translation should look at this label's text: it does
+--- for every new text of a label that has it on (LocalizationService), and most of the HUD's labels
+--- are numbers. Off for figures only ("+34/s" too: no word to translate), tabular digits, an explicit
+--- `no_localize`, and a text with figures that has changed twice or more (a clock, a count:
+--- "New in 9:49:11", "0/50 . 0:18"). Real words players read keep it.
+function Label._localize(self): boolean
+	if self.no_localize or self.tabular then
+		return false
+	end
+	local t = self.text
+	if not string.find(t, "%a%a") then
+		return false
+	end
+	if (self._live or 0) >= 2 then
+		return false
+	end
+	return true
 end
 
 local function make_text(parent: Instance, weight: number, z: number): TextLabel
@@ -2149,9 +2390,14 @@ function Label._recolor(self)
 		self._tl.TextColor3 = c3
 		self:_part(self._tl, "TextTransparency", a)
 	end
-	for _, g in ipairs(self._glyphs) do
+	local cache = self._gcache
+	for i, g in ipairs(self._glyphs) do
 		g.TextColor3 = c3
 		self:_part(g, "TextTransparency", a)
+		local c = if cache ~= nil then cache[i] else nil
+		if c ~= nil then
+			c.c3, c.a, c.eff = c3, a, self._eff_a
+		end
 	end
 end
 
@@ -2160,10 +2406,11 @@ function Label._redraw(self)
 	if self._geo == nil then
 		return
 	end
-	local ts = UITheme.text_size(self.font_size)
+	local fk = self:_face()
+	local ts = UITheme.text_size(self.font_size, fk)
 	local s = UITheme.scale
 	local lhp = ts
-	-- Baseline like Godot: line top + ceil(ascent); Roblox draws it RBX_BASELINE * ts below the
+	-- Baseline like Godot: line top + ceil(ascent); Roblox draws it baseline(face) * ts below the
 	-- TextLabel's top.
 	local lh = UITheme.line_height(self.font_size)
 	local line_top = 0
@@ -2173,15 +2420,15 @@ function Label._redraw(self)
 		line_top = self.size.Y - lh
 	end
 	local y0 = math.floor((line_top + UITheme.ascent(self.font_size)) * s + 0.5)
-		- math.floor(ts * UITheme.RBX_BASELINE + 0.5)
+		- math.floor(ts * UITheme.baseline(fk) + 0.5)
 	self.gui.ClipsDescendants = self.clip_text
-	local font = UITheme.font(self.weight)
+	local font = UITheme.face_font(self.weight, fk)
 	local c3 = UITheme.color3(self.color)
 	local a = UITheme.alpha(self.color)
 	local sh = self.shadow
 	if self:_use_glyphs() then
 		if self._tl then
-			self:_drop_part(self._tl)
+			self:_drop_text(self._tl)
 			self._tl:Destroy()
 			self._tl = nil
 		end
@@ -2190,7 +2437,7 @@ function Label._redraw(self)
 		for _, cp in utf8.codes(self.text) do
 			table.insert(chars, utf8.char(cp))
 		end
-		local sp = self.spacing * s
+		local sp = self.spacing * UITheme.FACES[fk].spacing * s
 		local xs = {}
 		local ws = {}
 		local total
@@ -2198,15 +2445,15 @@ function Label._redraw(self)
 			-- tabular digits: every digit takes the width of "0", centred in its cell
 			local x = 0
 			for i, ch in ipairs(chars) do
-				local adv = UITheme.char_adv_px(ch, ts, self.weight, false)
-				local cw = UITheme.char_adv_px(ch, ts, self.weight, true)
+				local adv = UITheme.char_adv_px(ch, ts, self.weight, false, fk)
+				local cw = UITheme.char_adv_px(ch, ts, self.weight, true, fk)
 				xs[i] = x + (cw - adv) * 0.5
 				ws[i] = adv
 				x += cw + sp
 			end
 			total = x
 		else
-			local pos, adv = UITheme.glyph_positions(self.text, ts, self.weight)
+			local pos, adv = UITheme.glyph_positions(self.text, ts, self.weight, fk)
 			local prev = 0
 			for i = 1, #chars do
 				-- monotonic pen positions (kerning never moves a glyph behind its predecessor)
@@ -2223,51 +2470,100 @@ function Label._redraw(self)
 		elseif self.horizontal_alignment == W.ALIGN_RIGHT then
 			ox = math.floor(w - total + 0.5)
 		end
+		-- (this fork, perf) each glyph's last written values: a redraw writes only what changed (it
+		-- used to set ten properties on every glyph of every label each time)
+		local cache = self._gcache
+		if cache == nil then
+			cache = {}
+			self._gcache = cache
+		end
+		local eff = self._eff_a
+		local rim = self.stroke ~= nil
 		for i, ch in ipairs(chars) do
 			local g = self._glyphs[i]
-			if g == nil then
-				g = make_text(self.gui, self.weight, 2)
-				self._glyphs[i] = g
+			local c = cache[i]
+			if g == nil or c == nil then
+				if g == nil then
+					g = make_text(self.gui, self.weight, 2)
+					self._glyphs[i] = g
+				end
+				-- (one character: nothing to translate, and the auto-translator looked at each one)
+				g.AutoLocalize = false
+				g.TextXAlignment = Enum.TextXAlignment.Left
+				g.TextTruncate = Enum.TextTruncate.None
+				g.Visible = true
+				c = {}
+				cache[i] = c
 			end
-			g.FontFace = font
-			g.TextSize = ts
-			g.Text = ch
-			g.TextXAlignment = Enum.TextXAlignment.Left
-			g.TextTruncate = Enum.TextTruncate.None
-			g.Size = UDim2.fromOffset(math.ceil(ws[i]) + 4, lhp)
+			if c.font ~= font then
+				g.FontFace = font
+				c.font = font
+			end
+			if c.ts ~= ts then
+				g.TextSize = ts
+				c.ts = ts
+			end
+			if c.ch ~= ch then
+				g.Text = ch
+				c.ch = ch
+			end
+			local size = UDim2.fromOffset(math.ceil(ws[i]) + 4, lhp)
+			if c.size ~= size then
+				g.Size = size
+				c.size = size
+			end
 			-- Exact (fractional) pen positions: UDim offsets are whole GUI px, which on high-density
 			-- screens (phones: 2-3 device px per GUI px) put up to half a GUI px of error on every
 			-- glyph -- "Rel axed" (gameplay review). The fraction goes in the Scale part (of this
 			-- label's own width); Roblox still snaps glyphs to device pixels, so 1:1 screens stay crisp.
 			local px = ox + xs[i]
 			local ix = math.floor(px)
-			if w > 0 and px - ix > 0.001 then
-				g.Position = UDim2.new((px - ix) / w, ix, 0, y0)
-			else
-				g.Position = UDim2.fromOffset(ix, y0)
+			local pos = if w > 0 and px - ix > 0.001
+				then UDim2.new((px - ix) / w, ix, 0, y0)
+				else UDim2.fromOffset(ix, y0)
+			if c.pos ~= pos then
+				g.Position = pos
+				c.pos = pos
 			end
-			g.TextColor3 = c3
-			self:_part(g, "TextTransparency", a)
-			g.Visible = true
+			if c.c3 ~= c3 then
+				g.TextColor3 = c3
+				c.c3 = c3
+			end
+			if c.a ~= a or c.eff ~= eff then
+				self:_part(g, "TextTransparency", a)
+				c.a, c.eff = a, eff
+			end
+			if rim or c.rim then
+				self:_apply_stroke(g)
+				c.rim = rim
+			end
 		end
 		for i = #chars + 1, #self._glyphs do
 			local g = self._glyphs[i]
-			self:_drop_part(g)
+			self:_drop_text(g)
 			g:Destroy()
 			self._glyphs[i] = nil
+			cache[i] = nil
 		end
 		self:_render_shadows(sh, ts, font)
 		return
 	end
 	for i = #self._glyphs, 1, -1 do
-		self:_drop_part(self._glyphs[i])
+		self:_drop_text(self._glyphs[i])
 		self._glyphs[i]:Destroy()
 		self._glyphs[i] = nil
 	end
+	self._gcache = nil
 	local tl = self._tl
 	if tl == nil then
 		tl = make_text(self.gui, self.weight, 2)
 		self._tl = tl
+		self._tl_loc = nil
+	end
+	local loc = self:_localize()
+	if self._tl_loc ~= loc then
+		tl.AutoLocalize = loc
+		self._tl_loc = loc
 	end
 	tl.FontFace = font
 	tl.TextSize = ts
@@ -2289,7 +2585,41 @@ function Label._redraw(self)
 	tl.Position = UDim2.fromOffset(0, y0)
 	tl.TextColor3 = c3
 	self:_part(tl, "TextTransparency", a)
+	self:_apply_stroke(tl)
 	self:_render_shadows(sh, ts, font)
+end
+
+--- (this fork) The label's rim on one of its TextLabels (added, updated or removed).
+function Label._apply_stroke(self, t: TextLabel)
+	local st = t:FindFirstChild("Rim")
+	local k = self.stroke
+	if k == nil then
+		if st ~= nil then
+			self:_drop_part(st)
+			st:Destroy()
+		end
+		return
+	end
+	if st == nil then
+		st = Instance.new("UIStroke")
+		st.Name = "Rim"
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+		st.LineJoinMode = Enum.LineJoinMode.Round
+		st.Parent = t
+	end
+	local u = st :: UIStroke
+	u.Color = UITheme.color3(k.color)
+	u.Thickness = math.max(1, k.width * UITheme.scale)
+	self:_part(u, "Transparency", UITheme.alpha(k.color))
+end
+
+--- Forget a TextLabel of this label (and its rim) before it is destroyed.
+function Label._drop_text(self, t: TextLabel)
+	local st = t:FindFirstChild("Rim")
+	if st ~= nil then
+		self:_drop_part(st)
+	end
+	self:_drop_part(t)
 end
 
 function Label._render_shadows(self, sh, ts: number, font)
@@ -2305,6 +2635,7 @@ function Label._render_shadows(self, sh, ts: number, font)
 	local src = if self._tl then { self._tl } else self._glyphs
 	for _, t in ipairs(src) do
 		local c = make_text(self.gui, self.weight, 1)
+		c.AutoLocalize = t.AutoLocalize
 		c.FontFace = font
 		c.TextSize = ts
 		c.Text = t.Text
@@ -2519,11 +2850,28 @@ function Button._refresh_state(self)
 	end
 	self._label:set_color(self:_color_for(STATE_FONT[st]))
 	self._icon:set_color(self:_color_for(STATE_ICON[st]))
+	-- (this fork) display labels on coloured tokens wear a dark rim (not when disabled)
+	local k = if st ~= "disabled" and not self.flat then self:_variation().font_stroke else nil
+	if self._label.stroke ~= k and (k == nil or self._label.stroke == nil or self._label.stroke.color ~= k.color) then
+		if k ~= nil then
+			self._label:set_stroke(k.color, k.width)
+		else
+			self._label:set_stroke(nil)
+		end
+	end
+end
+
+--- (this fork) The face of the button's label (nil: the variation's, display for tokens).
+function Button.set_face(self, face: string?)
+	self._face = face
+	self._label:set_face(face or self:_variation().font_face)
+	self:update_minimum_size()
 end
 
 function Button._restyle_label(self)
 	local v = self:_variation()
 	self._label:set_font(v.font_weight or 600, v.font_spacing or 0)
+	self._label:set_face(self._face or v.font_face)
 	self._label:set_font_size(math.max(self._font_size or v.font_size or 15, UITheme.min_font_size))
 	self._label.base_fs = self._font_size or v.font_size or 15
 	self._label:set_text(self.text)

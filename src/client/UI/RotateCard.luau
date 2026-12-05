@@ -17,7 +17,7 @@ function RotateCard.new(c: any)
 	self._t = 0.0
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
-	local bg = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.96))
+	local bg = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.96))
 	bg:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	bg:set_mouse_filter(W.MOUSE_IGNORE)
 	self:add_child(bg)
@@ -27,14 +27,14 @@ function RotateCard.new(c: any)
 	cc.grow_horizontal = W.GROW_BOTH
 	cc.grow_vertical = W.GROW_BOTH
 	self:add_child(cc)
-	self._icon = UITheme.icon_rect("app_icon", 72.0, Color3.new(1, 1, 1))
+	self._icon = UITheme.icon_rect("globe", 72.0, Color3.new(1, 1, 1)) -- (upstream: its own app icon)
 	self._icon.size_flags_horizontal = W.SHRINK_CENTER
 	cc:add_child(self._icon)
-	local t = UITheme.label("ROTATE YOUR PHONE", 22, 900, UITheme.AMBER, 3)
+	local t = UITheme.label("Rotate your phone", 22, 900, UITheme.AMBER, 1)
 	t:set_alignment(W.ALIGN_CENTER)
 	cc:add_child(t)
 	local s = UITheme.label(
-		"RoWorld is played in landscape.\nTurn your device sideways to continue.",
+		"This game is played in landscape.\nTurn your device sideways to continue.",
 		15,
 		500,
 		UITheme.TEXT_2

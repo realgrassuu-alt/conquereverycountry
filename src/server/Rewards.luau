@@ -8,6 +8,9 @@
 -- never pays more than Stars.solo_cap of that real time. So a made-up report earns no faster than a
 -- good player, and nothing at all without the time passing.
 --
+-- (This fork: deps.progress = fn(player, result, real_minutes?, report?, mode) is told every result that
+-- was taken, after its Stars: server/Progress stamps the Passport, stores a story mission and counts the
+-- daily challenges from it.)
 --   Rewards.configure(deps)          { add_stars = fn(player, n) -> (ok, balance), double = fn(player)
 --                                      -> boolean, general = fn(player) -> boolean, send = fn(player,
 --                                      payload), now = fn() -> s, log? }
@@ -97,7 +100,11 @@ function Rewards.pay(player: any, result: any, mode: string?): number
 	local m = mode or "public"
 	local p = Stars.payout(result, m, false)
 	local lines, total = with_double(player, p.lines, p.total)
-	return deliver(player, lines, total, m)
+	local paid = deliver(player, lines, total, m)
+	if deps.progress then
+		pcall(deps.progress, player, result, nil, nil, m)
+	end
+	return paid
 end
 
 function Rewards.solo_started(player: any, mode: any)
@@ -142,7 +149,11 @@ function Rewards.solo_result(player: any, report: any): number
 	if total > 0 then
 		solo_paid[player] = t
 	end
-	return deliver(player, lines, total, m.mode)
+	local paid = deliver(player, lines, total, m.mode)
+	if deps.progress then
+		pcall(deps.progress, player, r, real, report, m.mode)
+	end
+	return paid
 end
 
 function Rewards.release(player: any)

@@ -203,6 +203,9 @@ function HelpOverlay._fill_rules(text: string): string
 			then " Defense Posts also fire on enemy boats in range."
 			else "",
 		win = tostring(Defs.round(R.WIN_SHARE * 100.0)),
+		-- (ours, 2026-12-05: the fallout stages, Core/SimFallout)
+		fo_hot = tostring(Defs.round((tonumber(R.FALLOUT_HOT_TICKS) or 200) / R.TICK_RATE)),
+		fo_heal = tostring(Defs.round((tonumber(R.FALLOUT_HEAL_TICKS) or 900) / R.TICK_RATE)),
 	})
 end
 
@@ -217,7 +220,7 @@ HelpOverlay.SECTIONS = {
 		icon = "attack",
 		color = "orange",
 		title = "Expand & attack",
-		text = "Click neutral land beside you to expand, or a nation you border to attack it. The Attack bar sets the share of troops you send (Q / E, or Shift + wheel). Troops regrow on their own, fastest well below your cap.",
+		text = "Click neutral land beside you to expand, or a nation you border to attack it. The Attack bar sets the share of troops you send (Q / E, or Shift + wheel). Troops regrow on their own, fastest well below your cap. Hills and mountains are slower and bloodier to take.",
 	},
 	{
 		icon = "boat",
@@ -237,19 +240,19 @@ HelpOverlay.SECTIONS = {
 		title = "Build your economy",
 		builds = true,
 		wide = true,
-		text = "Gold flows from your land, factories and trade. Structures get pricier the more you own and need room ({spacing} tiles apart); place them on your own land with the command bar (1 – 7) or the action menu. Land near a Defense Post costs attackers {def_mag}× the troops and {def_cost}× the time.",
+		text = "Gold flows from your land, factories and trade. Structures get pricier the more you own and need room ({spacing} tiles apart); place them on your own land with the command bar (1 – 9) or the action menu. Land near a Defense Post costs attackers {def_mag}× the troops and {def_cost}× the time.",
 	},
 	{
 		icon = "atom",
 		color = "red",
 		title = "Nukes & SAMs",
-		text = "A Missile Silo lets you launch Atom bombs, Hydrogen bombs and MIRVs. Blasts erase troops and structures and leave fallout: land that stays poisoned until someone re-conquers it, slowly and at a high cost. SAM Launchers shoot down bombs aimed inside their range ({sam_r} tiles); MIRV warheads can't be stopped.",
+		text = "A Missile Silo lets you launch Atom bombs, Hydrogen bombs and MIRVs. Blasts erase troops and structures and leave fallout. First it burns: nobody can go in for {fo_hot} seconds. Then it turns to ash: slow and costly to take, but every ash tile pays you salvage gold. After about {fo_heal} seconds the ash heals from the edges back to free land. SAM Launchers shoot down bombs aimed inside their range ({sam_r} tiles); MIRV warheads can't be stopped.",
 	},
 	{
 		icon = "crown",
 		color = "gold",
 		title = "Win at 80%",
-		text = "Hold {win}% of the world's land to win (fallout doesn't count). Multiplayer matches end after 40 minutes and the largest nation wins. Lose all your land and you're out.",
+		text = "Hold {win}% of the world's land to win (fallout doesn't count until it heals). Multiplayer matches end after 40 minutes and the largest nation wins. Lose all your land and you're out.",
 	},
 }
 --- The "Credits & licence" card, last: the AGPL's Appropriate Legal Notices (a copyright notice, no
@@ -258,15 +261,15 @@ HelpOverlay.SECTIONS = {
 --- and effects are RoWorld's own or public domain since that day, and the World map since 2026-10-26).
 --- NOTICE.md and LICENSE in the source have the full text.
 HelpOverlay.LEGAL = {
-	"RoWorld is a modified version of OpenFront. © OpenFront and Contributors. Changes © 2026 Snick Co.",
-	"RoWorld is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, with the additional terms in its LICENSE file. It comes with ABSOLUTELY NO WARRANTY. The licence comes with RoWorld's source code.",
-	"Maps made with Natural Earth and NOAA ETOPO1 data (public domain). Country flags from Wikimedia Commons (public domain). Music by Rodrigo Flores.",
-	"RoWorld is not affiliated with or endorsed by OpenFront.",
+	"This game is a modified version of RoWorld, which is a modified version of OpenFront. © OpenFront and Contributors. RoWorld's changes © 2026 Snick Co. Later changes © 2026 this game's developers.",
+	"This game is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, with the additional terms in its LICENSE file. It comes with ABSOLUTELY NO WARRANTY. The licence comes with the game's source code.",
+	"Maps made with Natural Earth and NOAA ETOPO1 data (public domain). Country flags from Wikimedia Commons (public domain). Music by Rodrigo Flores (CC BY 4.0). Sound effects from the Roblox Creator Store.",
+	"This game is not affiliated with or endorsed by OpenFront, RoWorld or Snick Co.",
 }
 --- Where the source lives, under the credits: plain text with the GitHub mark, since Roblox games
 --- can't link off-platform (2026-10-25: "Source <github logo> <repo>" at the bottom; the public repo is
 --- lukechatton/roworld, lukechatton/rofront is private).
-HelpOverlay.SOURCE_REPO = "lukechatton/roworld"
+HelpOverlay.SOURCE_REPO = "realgrassuu-alt/conquereverycountry" -- (this fork's public repo since 2026-12-05; upstream: lukechatton/roworld)
 --- The card that pops up over the repo name when it's pressed (2026-10-25), and how long it stays.
 HelpOverlay.SOURCE_TIP = {
 	title = "Source code",
@@ -343,18 +346,16 @@ function HelpOverlay.new(c: any)
 		Selectable = false,
 		ZIndex = 1,
 	}, self.gui)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.72))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.72))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self._dim:set_mouse_filter(W.MOUSE_STOP)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too: only one outside it closes)
-		if e.pressed and not self._panel:has_global_point(e.global_position) then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(0.0, 0.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.94))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.94))
 	self:add_child(self._panel)
 	return self
 end
@@ -384,22 +385,18 @@ function HelpOverlay._build(self)
 	local tv = UITheme.vbox(2)
 	tv.size_flags_horizontal = W.EXPAND_FILL
 	tv.size_flags_vertical = W.SHRINK_CENTER
-	tv:add_child(UITheme.label("HOW TO PLAY", if not compact then 24 else 18, 800, UITheme.TEXT, 3))
+	tv:add_child(UITheme.label("How to play", if not compact then 24 else 18, 800, UITheme.TEXT, 1))
 	local paused = ctx:mode() == UICtx.MODE_SOLO and ctx:in_match()
 	tv:add_child(
 		UITheme.label(
-			"Conquer the real world in seven ideas." .. (if paused then "  ·  Game paused" else ""),
+			"Conquer the real world in seven ideas." .. (if paused then " Game paused." else ""),
 			13,
 			500,
 			UITheme.TEXT_2
 		)
 	)
 	head:add_child(tv)
-	local close_b = UITheme.button("", "GlassButton", "close", 44.0)
-	close_b.expand_icon = true
-	close_b.icon_alignment = W.ALIGN_CENTER
-	close_b:add_theme_constant_override("icon_max_width", 14)
-	close_b:set_min_size(Vector2.new(44, 44))
+	local close_b = UITheme.close_button(44.0)
 	close_b.size_flags_vertical = W.SHRINK_CENTER
 	close_b.pressed:Connect(function()
 		self:close()
@@ -556,7 +553,7 @@ function HelpOverlay._controls(self)
 	local lic = UITheme.icon_rect("layers", 18.0, UITheme.CYAN)
 	lic.size_flags_vertical = W.SHRINK_CENTER
 	hr:add_child(lic)
-	hr:add_child(UITheme.label("CONTROLS", 14, 800, UITheme.TEXT, 2))
+	hr:add_child(UITheme.label("Controls", 14, 800, UITheme.TEXT, 0.5))
 	v:add_child(hr)
 	local cols = if ctx.compact then UITheme.vbox(16) else UITheme.hbox(32)
 	v:add_child(cols)
@@ -569,7 +566,7 @@ function HelpOverlay._legal(self)
 	local card = card_panel(18.0, 16.0)
 	local v = UITheme.vbox(8)
 	card:add_child(v)
-	v:add_child(UITheme.label("CREDITS & LICENCE", 14, 800, UITheme.TEXT, 2))
+	v:add_child(UITheme.label("Credits & licence", 14, 800, UITheme.TEXT, 0.5))
 	for _, para in ipairs(HelpOverlay.LEGAL) do
 		local t = UITheme.label(para, 12, 500, UITheme.TEXT_3)
 		t:set_autowrap(true)

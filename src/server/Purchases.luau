@@ -98,6 +98,8 @@ type Record = {
 	general_day: number?,
 	--- the ids of the last PAYOUTS_KEPT Stars payouts stored (a payout tried again is stored once)
 	payouts: { string },
+	--- (this fork) what an older game on this store (RoPlague) kept that this one does not use: legacy_of
+	legacy: any?,
 }
 
 --- Reading a player's record when they join: GetAsync attempts and the waits between them. Roblox
@@ -302,6 +304,66 @@ local function key(user_id: number): string
 	return "u" .. tostring(user_id)
 end
 
+--- (this fork) The fields of a stored record that this game knows (clean reads them).
+local KNOWN_FIELDS = {
+	credits = true,
+	receipts = true,
+	owned = true,
+	equipped = true,
+	crates_bought = true,
+	stars = true,
+	stars_earned = true,
+	unlocks = true,
+	paid = true,
+	gifts = true,
+	payouts = true,
+	tutorial_paid = true,
+	general_day = true,
+	starter = true,
+	legacy = true,
+}
+
+--- (this fork) What a stored record holds that this game does not use, kept as it was and never read:
+--- this universe ran RoPlague first, on the same store, and its records carry Robux perks
+--- (unlocks this Arsenal does not have), Contagion points, germs, levels, codes... `clean` used to drop
+--- them, so a player's first match here erased what they had paid for there. Now the first write moves
+--- them under `legacy` (unknown unlock keys in legacy.unlocks, unknown cosmetics in legacy.owned) and
+--- every later write keeps that table untouched, for the owner to restore or refund. Nil when none.
+local function legacy_of(v: any): any
+	if type(v) ~= "table" then
+		return nil
+	end
+	if type(v.legacy) == "table" then
+		return v.legacy -- (moved already: as it is)
+	end
+	local out: any = nil
+	for k, val in v do
+		if type(k) == "string" and not KNOWN_FIELDS[k] then
+			out = out or {}
+			out[k] = val
+		end
+	end
+	if type(v.unlocks) == "table" then
+		for k, on in v.unlocks do
+			if on == true and type(k) == "string" and Arsenal.item(k) == nil then
+				out = out or {}
+				out.unlocks = out.unlocks or {}
+				out.unlocks[k] = true
+			end
+		end
+	end
+	if type(v.owned) == "table" then
+		for id, on in v.owned do
+			if on == true and type(id) == "string" and Cosmetics.item(id) == nil then
+				out = out or {}
+				out.owned = out.owned or {}
+				out.owned[id] = true
+			end
+		end
+	end
+	return out
+end
+
 local function clean(v: any, user_id: number?): Record
 	local rec: Record = {
 		credits = {},
@@ -399,6 +461,7 @@ local function clean(v: any, user_id: number?): Record
 			rec.starter = { started = started, ends = ends, used = if v.starter.used == true then true else nil }
 		end
 	end
+	rec.legacy = legacy_of(v)
 	return rec
 end
 
@@ -1074,7 +1137,15 @@ function Purchases.settle(player: any, max_s: number): any
 	if busy[uid] ~= nil or doubt[uid] or loading[player] ~= nil or inv[player] == nil then
 		return nil
 	end
-	return records[player]
+	local rec = records[player]
+	if rec ~= nil and rec.legacy ~= nil then
+		-- (this fork: the handoff carries what the game uses; `legacy` stays in the store, where every
+		-- write reads it from)
+		local light = table.clone(rec)
+		light.legacy = nil
+		return light
+	end
+	return rec
 end
 
 --- Open one crate: spend a crate credit and add an item the player doesn't own (Cosmetics.roll, the

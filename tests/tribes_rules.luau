@@ -66,7 +66,7 @@ Formula.EXPAND = { 10, 20 }
 -- a marked structure's deletionAt = ticks + duration, overdue once ticks - deletionAt > 0.
 Formula.DELETE_COOLDOWN = 300
 Formula.DELETION_MARK = 300
--- maxTroops: 2 * (tiles^0.6 * 1000 + 50000) + city levels * 250k; Bot / 3.
+-- maxTroops: 2 * (tiles^0.6 * 1000 + 50000) + city levels * 250k (upstream's again since 2026-12-04); Bot / 3.
 function Formula.maxTroopsBot(tiles: number, city_levels: number?): number
 	return (2 * (tiles ^ 0.6 * 1000 + 50000) + (city_levels or 0) * 250000) / 3
 end
@@ -82,11 +82,12 @@ function Formula.addTroops(troops: number, x: number): number
 	end
 	return troops + math.floor(x)
 end
--- terrainAttackBase; prio is the magnitude in a tile's attack priority.
+-- terrainAttackBase (ours since 2026-12-04, "rugged ground"; upstream H 100 / 20, M 120 / 25);
+-- prio is the magnitude in a tile's attack priority.
 Formula.TERRAIN = {
 	P = { mag = 80, tileCost = 16.5, prio = 1 },
-	H = { mag = 100, tileCost = 20, prio = 1.5 },
-	M = { mag = 120, tileCost = 25, prio = 2 },
+	H = { mag = 110, tileCost = 22, prio = 1.5 },
+	M = { mag = 150, tileCost = 30, prio = 2 },
 }
 -- attackLogic into terra nullius (TERRA_NULLIUS_COST_SCALE 2000, min 5, max 100):
 -- attacker loss mag / (Bot ? 10 : 5), tick fraction within(2000 * tileCost /

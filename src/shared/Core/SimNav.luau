@@ -494,6 +494,8 @@ function SimNav._find_path(self: any, src: number, dst: number): { number }
 	if ra < 0 or rb < 0 or readi32(reg_body, ra * 4) ~= readi32(reg_body, rb * 4) then
 		return {}
 	end
+	-- (round 6 perf: a route search starts on a fresh slice of a local match's step)
+	Coop.check()
 	local ta = clock_us()
 	local regs = self:_region_path(ra, rb)
 	self.usec_astar += clock_us() - ta
@@ -507,6 +509,9 @@ function SimNav._find_path(self: any, src: number, dst: number): { number }
 	local adj_pa = self.adj_pa
 	local adj_pb = self.adj_pb
 	for i = 1, #regs - 1 do
+		-- (ours: one region's leg at a time in a local match's sliced step: a long route's legs and its
+		-- smoothing ran about 4 ms in one piece after the region search)
+		Coop.check()
 		local r = regs[i]
 		local r2 = regs[i + 1]
 		local k = readi32(adj_off, r * 4)
@@ -571,6 +576,12 @@ function SimNav._region_path(self: any, ra: number, rb: number): { number }
 		if r == rb then
 			found = true
 			break
+		end
+		-- (ours: a trade ship's route across the World map took 17 ms of one tick; a local match's step
+		-- is a Coop job, so it may stop here and go on next frame: Session._local_process. Round 6: every
+		-- 256, 512 still left 2.5-4.5 ms stretches)
+		if expanded % 256 == 0 then
+			Coop.check()
 		end
 		local gr = readf64(g, r * 8)
 		for k = readi32(adj_off, r * 4), readi32(adj_off, (r + 1) * 4) - 1 do
@@ -687,6 +698,9 @@ function SimNav._bfs_append(self: any, a: number, b: number, r: number, out: { n
 			found = true
 			break
 		end
+		if head % 1024 == 0 then
+			Coop.check() -- (ours: as in _region_path; round 6: every 1,024, 4,096 left 4-5 ms stretches)
+		end
 		local x = t % W
 		for k = 1, 4 do
 			local n
@@ -749,6 +763,7 @@ function SimNav._smooth(self: any, raw: { number }, b: number): { number }
 	-- 0-based indices into raw (raw[i + 1])
 	local i = 0
 	while i < n - 1 do
+		Coop.check() -- (ours: as in _find_path's legs)
 		-- Exponential probe then binary search for the farthest visible raw point.
 		local good = i + 1
 		local stride = 2

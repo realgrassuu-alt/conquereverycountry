@@ -69,7 +69,7 @@ function Tutorial.new(c: any, ui: any)
 		BackgroundColor3 = Color3.fromRGB(14, 20, 38),
 		BackgroundTransparency = 0.15,
 		Text = "Tap here",
-		FontFace = Font.fromId(12187365977, Enum.FontWeight.Bold),
+		FontFace = UITheme.font(700),
 		TextSize = 13,
 		TextColor3 = Color3.new(1, 1, 1),
 		AutomaticSize = Enum.AutomaticSize.XY,
@@ -96,6 +96,13 @@ function Tutorial.new(c: any, ui: any)
 	local v = UITheme.vbox(5)
 	v.size_flags_horizontal = W.EXPAND_FILL
 	v.size_flags_vertical = W.SHRINK_CENTER
+	-- (this fork: campaign) the Campaign's first mission is this tutorial with a speaker: `dress` =
+	-- { speaker = name on the card, done = the last card's text }, set before begin() (UI/CampaignRun)
+	-- and nil for the plain tutorial
+	self.dress = nil :: any
+	self._speaker = UITheme.caption("", 10, UITheme.CYAN)
+	self._speaker:set_visible(false)
+	v:add_child(self._speaker)
 	self._text = UITheme.label("", 14, 700, UITheme.TEXT)
 	self._text:set_autowrap(true)
 	self._text:set_min_size(Vector2.new(220, 0))
@@ -154,6 +161,13 @@ function Tutorial.begin(self)
 	self._sent = #self.ctx.sent_log
 	self._card:set_visible(false)
 	self._started = false
+	-- (this fork: campaign) a story mission's tutorial names who is speaking on the card
+	local dress = self.dress
+	local named = type(dress) == "table" and type(dress.speaker) == "string" and dress.speaker ~= ""
+	if named then
+		self._speaker:set_text(dress.speaker)
+	end
+	self._speaker:set_visible(named)
 	-- the Attack bar: from its default, never past the cap; the floor under the army comes from the
 	-- FLOOR_FROM step, once it arms (Data.floor_armed; _process)
 	local ctx = self.ctx
@@ -175,8 +189,12 @@ function Tutorial.stop(self, how: string)
 		-- the last card: the reward, and where it goes
 		self._ending = Tutorial.END_S
 		self._count:set_text("★")
+		-- (this fork: campaign) a story mission's tutorial ends in the story's words
+		local dress = self.dress
 		self._text:set_text(
-			string.format("Tutorial complete! +%s Stars\nSpend them in the ARSENAL", UICtx.commas(Data.STARS))
+			if type(dress) == "table" and type(dress.done) == "string"
+				then dress.done
+				else string.format("Tutorial complete! +%s Stars\nSpend them in the ARSENAL", UICtx.commas(Data.STARS))
 		)
 		self._bar:set_visible(false)
 		self._skip:set_text("OK")
@@ -220,6 +238,11 @@ function Tutorial._place(self)
 	-- (the reward's two lines are a little longer than a step's)
 	self._text:set_min_size(Vector2.new(if self._ending > 0.0 then 256 elseif c then 200 else 260, 0))
 	self._card:reset_size()
+	-- (this fork) the card is one of the top centre column's (UIRoot._stack_top): under the status
+	-- pill and the button row wherever they are, not 74 px down whatever is there
+	if ctx:restack_top() then
+		return
+	end
 	local sz = self._card:get_combined_minimum_size()
 	local x = math.clamp((vp.X - sz.X) * 0.5, ins.x + 8.0, math.max(ins.x + 8.0, vp.X - ins.z - sz.X - 8.0))
 	UICtx.move_node(self._card, Vector2.new(math.floor(x), math.floor(ins.y + (if c then 62.0 else 74.0))))
@@ -376,7 +399,8 @@ function Tutorial._process(self, delta: number)
 	local any, on_owner, on_land = self:_orders()
 	self._step_t += delta
 	if
-		ctx.troop_floor == nil
+		Data.FLOORS
+		and ctx.troop_floor == nil
 		and i >= (Data.step_index(Data.FLOOR_FROM) or 1)
 		and o ~= nil
 		and Data.floor_armed(o.troops or 0, o.max_troops or 0, ctx:alive_seconds())

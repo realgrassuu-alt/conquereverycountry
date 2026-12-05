@@ -232,6 +232,8 @@ expect(
 	"int range constants"
 )
 expect(Rules.STRUCT_MIN_DIST == 15 and Rules.DEFENSE_RADIUS == 30 and Rules.SPAWN_RADIUS == 4, "structure distances")
+-- a post multiplies an attacker's losses x5 (upstream's; ours was x6 from 2026-12-03 to 2026-12-04)
+expect(Rules.DEFENSE_POST_MAG == 5 and Rules.DEFENSE_POST_COST == 3, "defense post bonus")
 expect(Rules.warship_max_hp(1) == 1200 and Rules.warship_max_hp(9) == 1600, "warship_max_hp")
 expect(
 	Rules.shell_damage(1, 0) == 200 and Rules.shell_damage(5, 0) == 300 and Rules.shell_damage(3, 2) == 350,

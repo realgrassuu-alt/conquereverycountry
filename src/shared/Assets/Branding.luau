@@ -4,6 +4,6 @@
 -- rounded corners. The publishing icon (assets/branding/experience_icon_512.png) is not
 -- used in game and is set in the experience settings instead.
 return {
-	app_icon = "rbxassetid://81884831811669",
-	logo_mark = "rbxassetid://81884831811669",
+	app_icon = "rbxassetid://119885526229638", -- OURS: globe + planted flag (assets/ui_icons/app_icon_ours.png), not upstream's emblem
+	logo_mark = "rbxassetid://119885526229638",
 }

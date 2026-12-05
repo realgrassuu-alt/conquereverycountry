@@ -117,6 +117,13 @@ Protocol.OP = {
 	-- server/Purchases.starter_seen; the INVENTORY that follows carries `starter`)
 	GENERAL = 42, -- server → client: ({ on: boolean, given: { crate: boolean?, stars: number?, skin: string? }? })
 	-- RoWorld General (Data/Subscription; server/General): subscribed or not, and what it just gave
+	-- This fork (codes from 50 up, clear of upstream's):
+	PROGRESS = 50, -- server → client: ({ stamps = { CODE }, campaign = { [level_id] = stars },
+	-- new_stamps = { CODE }?, rewards = { { key, label, stars } }? }) the player's Passport stamps and story
+	-- mission stars (server/Progress; Data/Passport, Data/Campaign): whole, on join and after every change
+	-- (its `daily`: today's challenges and the login streak, Data/Daily.state)
+	DAILY = 51, -- client → server: ("claim", slot: 1..3) | ("streak") | ("sync") the daily challenges and the
+	-- login streak (server/Progress.daily; Data/Daily); the answer is the next PROGRESS
 }
 
 Protocol.INTENT_TYPES = {
@@ -133,6 +140,7 @@ Protocol.INTENT_TYPES = {
 	"donate",
 	"ally_extend", -- {target}: ask to renew the alliance with `target` (last 30 s before it expires)
 	"reinforce", -- {}: the Arsenal's Reinforcements (gold for troops; Sim.reinforce)
+	"card", -- {uid = moment, kind = card key}: keep a war card of the standing offer (ours, round 5; Sim.card_pick)
 }
 local INTENT_INDEX: { [string]: number } = {}
 for i, name in Protocol.INTENT_TYPES do

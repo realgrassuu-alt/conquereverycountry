@@ -53,8 +53,8 @@ Locker.PREVIEW_COLOR = Color3.fromRGB(64, 132, 230)
 Locker.PREVIEW_TILES = 24
 Locker.CREDIT_WAIT_S = 30
 
-local FONT = Font.fromId(12187365977, Enum.FontWeight.Bold)
-local FONT_M = Font.fromId(12187365977, Enum.FontWeight.Medium)
+local FONT = UITheme.display(700)
+local FONT_M = UITheme.font(500)
 
 local function c3(hex: number): Color3
 	return Color3.fromRGB((hex // 65536) % 256, (hex // 256) % 256, hex % 256)
@@ -173,41 +173,30 @@ function Locker.new(c: any)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
+	self._dim = W.Shade.new(UITheme.rgba(0.01, 0.015, 0.05, 0.78))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
-	self._dim.gui_input:Connect(function(e)
-		-- (a press on the window's own ground reaches the dim too: only one outside it closes)
-		if
-			e.pressed
-			and not (self.opening ~= nil and self.opening.is_open)
-			and not self._panel:has_global_point(e.global_position)
-		then
-			self:close()
-		end
-	end)
+	-- (this fork) a press outside the window does nothing: a window closes by its close button only
+	-- (the owner: "if you click outside the frame it closes and u can click stuff underneath"). The
+	-- dim still takes the press, so nothing under the window gets it.
+	self._dim.gui_input:Connect(function() end)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(22.0, 20.0, 18, true, 34)
-	self._panel:set_tint(UITheme.rgba(0.045, 0.065, 0.13, 0.96))
+	self._panel:set_tint(UITheme.c(UITheme.WINDOW, 0.96))
 	self:add_child(self._panel)
 	local v = UITheme.vbox(12)
 	self._v = v
 	self._panel:add_child(v)
 	-- head: title, owned count, close
 	local head = UITheme.hbox(12)
-	local title = UITheme.label("LOCKER", 20, 800, UITheme.TEXT, 3)
+	local title = UITheme.label("Locker", 20, 800, UITheme.TEXT, 1)
 	title.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(title)
 	self._count = UITheme.label("", 13, 600, UITheme.TEXT_2)
 	self._count.size_flags_horizontal = W.EXPAND_FILL
 	self._count.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(self._count)
-	local close = W.Button.new("", "GhostButton")
-	close:set_icon("close")
-	close.expand_icon = true
-	close:set_min_size(Vector2.new(34, 34))
-	close:add_theme_constant_override("icon_max_width", 13)
-	close:add_theme_stylebox_override("normal", UITheme.empty_box(8, 8))
-	close:add_theme_stylebox_override("hover", UITheme.flat(UITheme.FILL, 8, UITheme.CLEAR, 0, 8, 8))
+	-- (this fork) the console close control every window has
+	local close = UITheme.close_button(34.0)
 	close.size_flags_vertical = W.SHRINK_CENTER
 	close.pressed:Connect(function()
 		self:close()
@@ -331,7 +320,7 @@ function Locker._build_crate(self, parent: any)
 	self._art:set_mouse_filter(W.MOUSE_IGNORE)
 	self._art.size_flags_horizontal = W.SHRINK_CENTER
 	v:add_child(self._art)
-	self._crate_title = UITheme.label("COSMETIC CRATE", 16, 800, UITheme.TEXT, 2)
+	self._crate_title = UITheme.label("Cosmetic crate", 16, 800, UITheme.TEXT, 0.5)
 	self._crate_title:set_alignment(W.ALIGN_CENTER)
 	v:add_child(self._crate_title)
 	self._crate_sub = UITheme.label("A territory skin or a flag you don't own yet", 12, 500, UITheme.TEXT_2)
@@ -470,10 +459,10 @@ function Locker._refresh_crate(self)
 	save = save10 or save
 	if busy then
 		self._buy:set_icon("")
-		self._buy:set_text("OPENING…")
+		self._buy:set_text("Opening...")
 	elseif waiting > 0 then
 		self._buy:set_icon("crate")
-		self._buy:set_text(if waiting > 1 then string.format("OPEN CRATE (%d)", waiting) else "OPEN CRATE")
+		self._buy:set_text(if waiting > 1 then string.format("Open crate (%d)", waiting) else "Open crate")
 	else
 		self._buy:set_icon("robux")
 		self._buy:set_text(tostring(self:_price()))
@@ -725,7 +714,7 @@ function Locker._card(self, it: any, order: number, slot: string): TextButton
 	local name = Instance.new("TextLabel")
 	name.BackgroundTransparency = 1
 	name.FontFace = FONT
-	name.TextSize = math.floor(12 * s)
+	name.TextSize = UITheme.raw_ts(math.floor(12 * s), name.FontFace)
 	name.TextColor3 = Color3.new(1, 1, 1)
 	name.TextTruncate = Enum.TextTruncate.AtEnd
 	name.Text = if it then it.name else "None"
@@ -736,12 +725,12 @@ function Locker._card(self, it: any, order: number, slot: string): TextButton
 	local sub = Instance.new("TextLabel")
 	sub.BackgroundTransparency = 1
 	sub.FontFace = FONT_M
-	sub.TextSize = math.floor(10 * s)
+	sub.TextSize = UITheme.raw_ts(math.floor(10 * s), sub.FontFace)
 	sub.TextColor3 = if equipped
 		then UITheme.color3(UITheme.to_rgba(UITheme.AMBER))
 		elseif rar and owned then c3(rar.color)
 		else Color3.fromRGB(150, 158, 180)
-	sub.Text = if equipped then "WEARING" elseif not owned then "LOCKED" elseif rar then string.upper(rar.name) else ""
+	sub.Text = if equipped then "Wearing" elseif not owned then "Locked" elseif rar then UITheme.sentence(rar.name) else ""
 	sub.Position = UDim2.new(0, math.floor(8 * s), 1, -math.floor(18 * s))
 	sub.Size = UDim2.new(1, -math.floor(16 * s), 0, math.floor(12 * s))
 	sub.ZIndex = 42

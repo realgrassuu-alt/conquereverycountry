@@ -34,6 +34,7 @@ local SimNaval = require("./SimNaval")
 local SimWarships = require("./SimWarships")
 local SimNukes = require("./SimNukes")
 local SimArsenal = require("./SimArsenal")
+local SimCards = require("./SimCards") -- ours, round 5: war cards
 local SimAI = require("./SimAI")
 local Teams = require("./Teams")
 local WorldMap = require("./WorldMap")
@@ -55,6 +56,7 @@ SimNaval.install(Sim)
 SimWarships.install(Sim)
 SimNukes.install(Sim)
 SimArsenal.install(Sim)
+SimCards.install(Sim)
 
 Sim.TICK_RATE = TICK_RATE
 --- Owners whose start lies within these many tiles (of the original 1024-wide grid; scaled by the
@@ -145,6 +147,7 @@ function Sim.new(p_map: any, config: { [string]: any }?): any
 	self:_init_warships()
 	self:_init_nukes()
 	self:_init_arsenal()
+	self:_init_cards(cfg)
 	Coop.check()
 	if type(cfg.defense_posts_shoot) == "boolean" then
 		self.defense_posts_shoot = cfg.defense_posts_shoot
@@ -404,19 +407,32 @@ function Sim.step(self: any): { [string]: any }
 			if self.phase == Defs.PHASE_PLAYING then
 				self:_economy_tick()
 				self:_alliances_tick()
+				if self.cards_on then
+					self:cards_tick()
+				end
 			end
 			self:_process_intents()
 			if self.phase == Defs.PHASE_SPAWN then
 				self:_spawn_phase_tick()
 			else
+				-- (ours: Coop.check() between the systems, so a local match's step, a Coop job spread
+				-- over frames, can stop between them: after the attacks the rest of a late tick ran
+				-- 6-8 ms in one piece on a PC. A no-op outside a job)
 				self:construction_tick()
+				Coop.check()
 				self.ai:tick(self)
+				Coop.check()
 				self:attacks_tick()
+				Coop.check()
 				self:units_tick()
+				Coop.check()
 				self:warships_tick()
+				Coop.check()
 				self:ports_tick()
+				Coop.check()
 				self:factories_tick()
 				self:arsenal_tick()
+				Coop.check()
 				self:nukes_tick()
 				self:_diplomacy_tick()
 				self:_process_eliminations()
@@ -445,6 +461,9 @@ function Sim._step_profiled(self: any)
 	if self.phase == Defs.PHASE_PLAYING then
 		self:_economy_tick()
 		self:_alliances_tick()
+		if self.cards_on then
+			self:cards_tick()
+		end
 	end
 	t = self:_lap(2, t)
 	self:_process_intents()
@@ -543,6 +562,7 @@ function Sim.snapshot(self: any): { [string]: any }
 		attacks = self:attack_rows(),
 		allies = allies,
 		requests = reqs,
+		cards = if self.cards_on then self:card_rows() else nil,
 	}
 end
 
@@ -995,7 +1015,9 @@ function Sim._apply_intent(self: any, id: number, it: { [string]: any })
 	elseif kind == "donate" then
 		self:donate(id, _int(it, "target", 0), _int(it, "troops", 0))
 	elseif kind == "reinforce" then
-		self:reinforce(id)
+		self:reinforce(id, _str(it, "kind")) -- (`kind` "commandos": agent N, SimArsenal)
+	elseif kind == "card" then
+		self:card_pick(id, _int(it, "uid", -1), _str(it, "kind"))
 	end
 end
 
@@ -1303,6 +1325,11 @@ function Sim.intent_attack_troops(self: any, id: number, t: number, amount: numb
 	if tg == id then
 		return false
 	end
+	if tg == 0 and self:is_hot(t) then
+		-- (ours, 2026-12-05: a fresh blast's fallout burns for a while, SimFallout)
+		self:msg(id, Defs.MSG_INFO, "That land is still burning. Wait for it to cool")
+		return false
+	end
 	if tg ~= 0 and self:allied(id, tg) then
 		self:msg(id, Defs.MSG_INFO, "You can't attack your ally " .. self.o_name[tg])
 		return false
@@ -1530,9 +1557,13 @@ function Sim._economy_tick(self: any)
 	local o_bonus_acc = self.o_bonus_acc
 	local max_troops = self.R.max_troops
 	local troop_growth_applied = Rules.troop_growth_applied
+	local barracks_boost = Rules.barracks_boost
 	local o_bot = self.o_bot
 	local o_skill = self.o_skill
 	local NOVICE = Sim.NOVICE_SKILL
+	local S_CITY, S_BARRACKS, S_BANK = Defs.S_CITY, Defs.S_BARRACKS, Defs.S_BANK
+	-- (ours, round 5: war cards' shares, nil while the match has no cards: Core/SimCards)
+	local c_cap, c_growth, c_income = self.c_cap, self.c_growth, self.c_income
 	for id = 1, self.owner_total do
 		if o_alive[id] == 0 or o_spawned[id] == 0 then
 			continue
@@ -1543,14 +1574,27 @@ function Sim._economy_tick(self: any)
 		if o_bot[id] == 1 and o_skill[id] == NOVICE then
 			tkind, tdiff = Defs.KIND_NATION, NOVICE
 		end
+		local b = id * STRUCT_KINDS
 		-- maxTroops: + cityTroopIncrease per level of each finished city.
-		local cap = max_troops(tkind, o_tiles[id], o_alevel[id * STRUCT_KINDS + Defs.S_CITY], tdiff)
+		local cap = max_troops(tkind, o_tiles[id], o_alevel[b + S_CITY], tdiff)
+		if c_cap ~= nil and c_cap[id] ~= 0 then
+			cap *= 1.0 + c_cap[id]
+		end
 		o_cap[id] = cap
-		-- Per-tick player update: + troopIncreaseRate troops (whole troops: truncated) and
-		-- + goldAdditionRate gold every tick, never during the spawn phase.
-		o_troops[id] += troop_growth_applied(tkind, o_troops[id], cap, tdiff)
+		-- Per-tick player update: + troopIncreaseRate troops (whole troops: truncated; ours: more with
+		-- finished Barracks levels) and + goldAdditionRate gold every tick (ours: + the finished Bank
+		-- levels' gold), never during the spawn phase.
+		local bl = o_alevel[b + S_BARRACKS]
+		local boost = if bl > 0 then barracks_boost(bl) else nil
+		if c_growth ~= nil and c_growth[id] ~= 0 then
+			boost = (boost or 0.0) + c_growth[id]
+		end
+		o_troops[id] += troop_growth_applied(tkind, o_troops[id], cap, tdiff, boost)
 		if (tick + id) % 10 == 0 then
-			o_income[id] = Rules.passive_income(kind, o_tiles[id])
+			o_income[id] = Rules.passive_income(kind, o_tiles[id], o_alevel[b + S_BANK])
+			if c_income ~= nil and c_income[id] ~= 0 then
+				o_income[id] *= math.max(0.0, 1.0 + c_income[id])
+			end
 		end
 		o_gold[id] += o_income[id] / TICK_RATE
 		if second then

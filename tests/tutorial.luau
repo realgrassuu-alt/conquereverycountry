@@ -37,7 +37,9 @@ end
 expect(Tutorial.funnel_step("nope") == nil, "an unknown step has none")
 
 -- the slider's cap and the floor under the army
-expect(Tutorial.RATIO_CAP <= 0.5 and Tutorial.RATIO_HIGH <= Tutorial.RATIO_CAP, "the slider stops at half the army or less")
+-- (OURS 2026-12-04: the owner, "let ppl do whatever they want": no cap, no floor unless FLOORS is set)
+expect(Tutorial.RATIO_CAP == 1.0 and Tutorial.RATIO_HIGH <= Tutorial.RATIO_CAP, "the slider is not capped")
+expect(Tutorial.FLOORS == false, "the floors are off")
 expect(Tutorial.TROOP_FLOOR > 0 and Tutorial.FLOOR_ARM > Tutorial.TROOP_FLOOR, "the floor arms above itself")
 expect(Tutorial.COUNTDOWN_TICKS <= 15, "the tutorial's match starts within 1.5 s of the capital")
 do
@@ -156,6 +158,16 @@ do
 		return before
 	end } }
 	local adv = UIAdvisor.new(ui)
+	-- off (the default since 2026-12-04): never armed, however the army stands
+	me.troops = 40000
+	played = 600
+	adv:check_floor()
+	expect(ctx.troop_floor == nil, "FLOORS off: no floor for a new player")
+	me.troops = 10000
+	played = 0
+	-- on: the mechanism still works if it is ever brought back
+	local was = Tutorial.FLOORS
+	Tutorial.FLOORS = true
 	adv:check_floor()
 	expect(ctx.troop_floor == nil, "a new player's floor waits for the army to grow")
 	me.troops = 15000
@@ -177,6 +189,7 @@ do
 	ui.tutorial.active = true
 	adv:check_floor()
 	expect(ctx.troop_floor == nil, "the tutorial keeps its own")
+	Tutorial.FLOORS = was
 end
 
 -- the Stars, once

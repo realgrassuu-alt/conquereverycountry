@@ -42,14 +42,15 @@ ShopSlot.WIGGLE_S = 6.4
 --- The strip at the bottom the word SHOP sits in, logical px.
 ShopSlot.CAPTION_H = 17.0
 
-local GOLD_LIGHT = Color3.fromRGB(255, 226, 122)
-local GOLD_DEEP = Color3.fromRGB(238, 148, 28)
+local GOLD_LIGHT = Color3.fromRGB(255, 222, 116)
+local GOLD_DEEP = Color3.fromRGB(236, 170, 44)
 local INK = Color3.fromRGB(52, 28, 2)
 local RED = Color3.fromRGB(232, 52, 52)
-local FONT_H = Font.fromId(12187365977, Enum.FontWeight.Heavy)
+local FONT_H = UITheme.display(900)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -140,7 +141,7 @@ function ShopSlot._build(self)
 	self._cap = new("TextLabel", {
 		Name = "Caption",
 		BackgroundTransparency = 1,
-		Text = "SHOP",
+		Text = "Shop",
 		FontFace = FONT_H,
 		TextColor3 = INK,
 		AnchorPoint = Vector2.new(0.5, 1),
@@ -244,7 +245,7 @@ function ShopSlot._place(self)
 	self._corner.CornerRadius = r
 	self._shine_corner.CornerRadius = r
 	local cap_h = ShopSlot.CAPTION_H * u
-	self._cap.TextSize = math.floor(12 * u)
+	self._cap.TextSize = UITheme.raw_ts(math.floor(12 * u), self._cap.FontFace)
 	self._cap.Position = UDim2.new(0.5, 0, 1, -3 * u)
 	self._cap.Size = UDim2.new(1, 0, 0, cap_h)
 	local art_h = math.max(8, h - cap_h - 5 * u)
@@ -257,7 +258,7 @@ function ShopSlot._place(self)
 	self._shield.Position = UDim2.fromOffset(w / 2, self._art_cy)
 	local bd = math.floor(16 * u)
 	self._badge.Size = UDim2.fromOffset(bd, bd)
-	self._badge.TextSize = math.floor(11 * u)
+	self._badge.TextSize = UITheme.raw_ts(math.floor(11 * u), self._badge.FontFace)
 	self._badge.Position = UDim2.new(1, -3 * u, 0, 3 * u)
 	self._art_w, self._art_h = w - 10 * u, art_h
 end

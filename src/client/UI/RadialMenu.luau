@@ -38,6 +38,10 @@ end
 local TAU = 2 * math.pi
 
 local RadialMenu = {}
+--- (this fork) The most items a ring draws with the wedge masks (UiShapes has 2..8).
+RadialMenu.MAX_WEDGES = 8
+--- (this fork) the slate of a dense ring (and of the console's wedges)
+local DENSE_BASE = Color3.new(0.07, 0.095, 0.12)
 RadialMenu.__index = RadialMenu
 
 --- How far (logical px) the opening finger must slide before its release picks an item (was 16: a
@@ -119,9 +123,9 @@ function RadialMenu._build(self: any)
 	self._backdrop.ZIndex = 1
 	self._seg_holder = UICtx.frame(ring)
 	self._seg_holder.ZIndex = 2
-	self._gap_disc = UICtx.circle(ring, Vector2.zero, 10, rgb(0.02, 0.03, 0.07), 1)
+	self._gap_disc = UICtx.circle(ring, Vector2.zero, 10, rgb(0.02, 0.035, 0.045), 1)
 	self._gap_disc.ZIndex = 5
-	self._center_btn = UICtx.circle(ring, Vector2.zero, 10, rgb(0.09, 0.12, 0.22), 0)
+	self._center_btn = UICtx.circle(ring, Vector2.zero, 10, rgb(0.08, 0.11, 0.135), 0)
 	self._center_btn.ZIndex = 6
 	self._center_stroke =
 		UICtx.make("UIStroke", { Thickness = 1, Color = Color3.new(1, 1, 1), Transparency = 0.84 }, self._center_btn)
@@ -143,17 +147,20 @@ function RadialMenu._make_pill(self: any, parent: Instance, fs: number, weight: 
 	local f = UICtx.make("Frame", {
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = rgb(0.04, 0.055, 0.11),
+		BackgroundColor3 = rgb(0.04, 0.06, 0.075),
 		ZIndex = 10,
 		Visible = false,
 	}, parent)
-	UICtx.make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, f)
-	local st = UICtx.make("UIStroke", { Thickness = 1, Color = Color3.new(1, 1, 1), Transparency = 0.88 }, f)
+	-- (this fork) the console's small sharp corners and hairline (upstream: a round pill)
+	UICtx.make("UICorner", { CornerRadius = UDim.new(0, 3) }, f)
+	local st = UICtx.make("UIStroke", { Thickness = 1, Color = Color3.new(0.62, 0.78, 0.86), Transparency = 0.8 }, f)
+	local face = Th.face_of(weight)
+	local font = Th.face_font(weight, face)
 	local l = UICtx.make("TextLabel", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		FontFace = Th.font(weight),
-		TextSize = UICtx.ts(fs),
+		FontFace = font,
+		TextSize = Th.raw_ts(UICtx.ts(fs), font),
 		TextColor3 = Th.TEXT,
 		Text = "",
 		ZIndex = 11,
@@ -563,6 +570,9 @@ function RadialMenu._redraw(self: any)
 	local n = #self.items
 	local span = TAU / math.max(n, 1)
 	local S_px = S.px or 2
+	-- (this fork) the wedge masks go up to 8 items; a 9-item ring (the build ring) is drawn whole
+	local dense = n > RadialMenu.MAX_WEDGES
+	local dense_hov: number?, dense_fill: Color3? = nil, nil
 	for i = 1, math.max(n, #self._segs) do
 		local sg = self._segs[i]
 		if i > n then
@@ -579,15 +589,16 @@ function RadialMenu._redraw(self: any)
 		local ok = it.ok == true
 		local danger = it.danger == true
 		local hov = (i - 1) == self._hover
-		local fill = rgb(0.06, 0.085, 0.17)
-		local edge_a = 0.12
+		-- (this fork) console slate wedges with signal-cyan hairlines (upstream: navy, white lines)
+		local fill = rgb(0.07, 0.095, 0.12)
+		local edge_a = 0.3
 		local icol = Th.TEXT
 		local icol_a = 1.0
 		if danger and ok then
 			icol = rgb(1.0, 0.8, 0.8)
 		end
 		if not ok then
-			fill = rgb(0.05, 0.065, 0.12)
+			fill = rgb(0.05, 0.065, 0.08)
 			icol = Th.TEXT
 			icol_a = 0.28
 		end
@@ -596,9 +607,10 @@ function RadialMenu._redraw(self: any)
 			edge_a = 0.5
 			icol = if danger then Color3.new(1, 1, 1) else Th.INK
 		elseif hov then
-			fill = rgb(0.12, 0.13, 0.2)
+			fill = rgb(0.11, 0.14, 0.17)
 		end
-		local ro2 = ro + (if hov and ok then 6.0 else 0.0)
+		-- (a dense ring's hovered slot does not grow: its highlight is drawn on the ring itself)
+		local ro2 = ro + (if hov and ok and not dense then 6.0 else 0.0)
 		local rad = (i - 1) * span -- clockwise from 12 o'clock (segment centre)
 		local ang = math.deg(rad)
 		local vname, k = variant_for(ri, ro2)
@@ -627,14 +639,24 @@ function RadialMenu._redraw(self: any)
 			sg.fill.Visible = false
 			sg.line.Visible = false
 			self:_single_ring(true, ri, ro2, fill, alpha, edge_a)
+		self._solo.fill.ZIndex = 2
+		elseif dense then
+			-- (this fork) more items than the masks have wedges (9 buildings): the ring is one annulus
+			-- with drawn dividers and the hovered slot drawn at its true width (_dense_ring, after the loop)
+			if hov then
+				dense_hov, dense_fill = i, fill
+			end
+			sg.fill.Visible = false
+			sg.line.Visible = false
 		else
 			self:_single_ring(false)
+			sg.fill.ZIndex = 2
 			place(sg.fill, fd)
 			place(sg.line, ld)
 		end
 		sg.fill.ImageColor3 = fill
 		sg.fill.ImageTransparency = 1 - alpha
-		sg.line.ImageColor3 = Color3.new(1, 1, 1)
+		sg.line.ImageColor3 = if hov and ok then Color3.new(1, 1, 1) else Th.AMBER
 		sg.line.ImageTransparency = 1 - edge_a * alpha
 		-- Icon and label
 		local mid = rad - math.pi * 0.5
@@ -654,12 +676,14 @@ function RadialMenu._redraw(self: any)
 		sg.label.TextColor3 = icol
 		sg.label.TextTransparency = 1 - icol_a * alpha * (if ok then 0.95 else 1.0)
 	end
+	self:_dense_ring(dense, ri, ro, n, span, alpha)
+	self:_dense_hover(if dense then dense_hov else nil, ri, ro, span, dense_fill, alpha)
 	-- Centre button (the ring's inner gap is tinted so the map does not bleed through).
 	UICtx.set_circle(self._gap_disc, Vector2.zero, ri - 1.0)
 	self._gap_disc.BackgroundTransparency = 1 - 0.55 * alpha
 	local cr = ri - 8.0
 	UICtx.set_circle(self._center_btn, Vector2.zero, cr)
-	self._center_btn.BackgroundColor3 = if self._center_hover then rgb(0.14, 0.18, 0.3) else rgb(0.09, 0.12, 0.22)
+	self._center_btn.BackgroundColor3 = if self._center_hover then rgb(0.13, 0.17, 0.21) else rgb(0.08, 0.11, 0.135)
 	self._center_btn.BackgroundTransparency = 1 - alpha
 	self._center_stroke.Transparency = 1 - 0.16 * alpha
 	self._center_hover_drawn = self._center_hover
@@ -667,7 +691,7 @@ function RadialMenu._redraw(self: any)
 	self._center_icon.ImageColor3 = Th.TEXT_2
 	self._center_icon.ImageTransparency = 1 - alpha
 	-- Title above, caption below.
-	local head = if self._in_sub then string.upper(self._sub_title) else self.title
+	local head = if self._in_sub then Th.sentence(self._sub_title) else self.title
 	local hcol = if self._in_sub then Th.TEXT else self.title_color
 	self:_set_pill(self._title_pill, Vector2.new(c.X, c.Y - ro * s - 16.0), head, hcol, alpha)
 	local cap_text = ""
@@ -703,6 +727,104 @@ function RadialMenu._redraw(self: any)
 		cap_col = if sub ~= "" then sub_col else Th.TEXT
 	end
 	self:_set_pill(self._cap_pill, Vector2.new(c.X, c.Y + ro * s + 26.0), cap_text, cap_col, alpha)
+end
+
+--- (this fork) A ring of more items than the wedge masks have (MAX_WEDGES): one annulus in the slate
+--- (the n == 1 ring) with a 1 px signal-cyan divider between every two items, at their true angles
+--- (the 8-wedge masks spaced 40 degrees apart overlapped and doubled every divider).
+function RadialMenu._dense_ring(self: any, on: boolean, ri: number, ro: number, n: number, span: number, alpha: number)
+	local Th = T()
+	self._dividers = self._dividers or {}
+	local divs = self._dividers
+	if not on then
+		for _, d in divs do
+			d.Visible = false
+		end
+		return
+	end
+	self:_single_ring(true, ri, ro, DENSE_BASE, alpha, 0.3)
+	-- (under the hovered slot's arcs, _dense_hover)
+	self._solo.fill.ZIndex = 1
+	for _, f in { self._solo.outer, self._solo.inner } do
+		(f:FindFirstChild("Stroke") :: UIStroke).Color = Th.AMBER
+	end
+	for i = 1, math.max(n, #divs) do
+		local d = divs[i]
+		if i > n then
+			if d then
+				d.Visible = false
+			end
+			continue
+		end
+		if d == nil then
+			d = UICtx.make("Frame", {
+				Name = "Divider",
+				BorderSizePixel = 0,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				ZIndex = 3,
+			}, self._seg_holder)
+			divs[i] = d
+		end
+		-- between item i (centred at (i - 1) * span, clockwise from 12 o'clock) and item i + 1
+		local b = (i - 1) * span + span * 0.5 - math.pi * 0.5
+		local mid = (ri + ro) * 0.5
+		d.Visible = true
+		d.Position = UDim2.fromOffset(math.cos(b) * mid, math.sin(b) * mid)
+		d.Size = UDim2.fromOffset(ro - ri, 1)
+		d.Rotation = math.deg(b)
+		d.BackgroundColor3 = Th.AMBER
+		d.BackgroundTransparency = 1 - 0.3 * alpha
+	end
+end
+
+--- (this fork) The hovered slot of a dense ring, exactly 360 / n degrees wide (the 8-item masks are
+--- 45). Drawn with UICtx.arc, whose arcs all start at 12 o'clock: the highlight up to the slot's end,
+--- the ring's slate over everything before the slot's start, and for the first slot (it straddles
+--- 12 o'clock) the highlight once more up to its end. `i` nil: nothing hovered.
+function RadialMenu._dense_hover(
+	self: any,
+	i: number?,
+	ri: number,
+	ro: number,
+	span: number,
+	fill: Color3?,
+	alpha: number
+)
+	local hv = self._dense_hv
+	if i == nil or fill == nil then
+		if hv ~= nil then
+			hv.box.Visible = false
+		end
+		return
+	end
+	if hv == nil then
+		local box = UICtx.frame(self._seg_holder)
+		box.Name = "DenseHover"
+		box.ZIndex = 2
+		hv = { box = box, lo = UICtx.arc(box), cover = UICtx.arc(box), hi = UICtx.arc(box) }
+		hv.lo.frame.ZIndex = 1
+		hv.cover.frame.ZIndex = 2
+		hv.hi.frame.ZIndex = 3
+		self._dense_hv = hv
+	end
+	hv.box.Visible = true
+	local mid, w = (ri + ro) * 0.5, ro - ri
+	for _, a in { hv.lo, hv.cover, hv.hi } do
+		a:place(Vector2.zero, mid, w)
+	end
+	local t = 1 - alpha
+	local a0 = (i - 1) * span - span * 0.5 -- the slot's start, clockwise from 12 o'clock
+	local a1 = a0 + span
+	if a0 >= 0 then
+		hv.lo:set(a1 / TAU, fill, t)
+		hv.cover:set(a0 / TAU, DENSE_BASE, t)
+		hv.hi.frame.Visible = false
+	else
+		hv.lo:set(1, fill, t)
+		hv.cover:set((TAU + a0) / TAU, DENSE_BASE, t)
+		hv.hi.frame.Visible = true
+		hv.hi:set(a1 / TAU, fill, t)
+	end
 end
 
 --- n == 1: the full annulus (Frame circle with a thick stroke) + its two outlines.

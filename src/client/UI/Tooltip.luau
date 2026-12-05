@@ -234,7 +234,7 @@ function Tooltip._badge(self, text: string, c: any)
 	local p = W.Panel.new()
 	p:set_mouse_filter(W.MOUSE_IGNORE)
 	p:add_theme_stylebox_override("panel", UITheme.flat(UITheme.c(c, 0.16), 999, UITheme.c(c, 0.5), 1, 7.0, 1.0))
-	p:add_child(UITheme.label(string.upper(text), 10, 700, c, 1))
+	p:add_child(UITheme.label(UITheme.sentence(text), 10, 700, c, 1))
 	p.size_flags_vertical = W.SHRINK_CENTER
 	return p
 end

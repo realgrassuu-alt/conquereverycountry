@@ -1,5 +1,5 @@
 --!nonstrict
--- The cosmetic crate's 3D chest in a ViewportFrame (Assets/CrateModel: BedWars' voxel block chest), shared
+-- The cosmetic crate's 3D chest in a ViewportFrame (Assets/CrateModel: our own plank chest, plain Parts), shared
 -- by the opening show (CrateOpening), the title screen's crate button (CrateButton) and the Locker's crate
 -- card. build() makes the camera and the parts; pose() places them from a pose table:
 --   y (studs), yaw / roll / pitch (radians), sq (squash, + = flat), s (scale), lid (degrees).
@@ -40,28 +40,35 @@ function ChestView.build(vpf: ViewportFrame): any
 	vpf.CurrentCamera = cam
 	local hinge = CFrame.new(v3(Model.hinge))
 	local chest = { parts = {}, hinge = hinge, hinge_inv = hinge:Inverse() }
+	-- plain Parts (OURS, 2026-12-04: no meshes, no texture ids); a Wedge / CornerWedge is its own class
 	for _, p in Model.parts do
-		local part = Instance.new("Part")
-		part.Name = p.name
+		local shape = p.shape or "Block"
+		local part: BasePart = if shape == "Wedge"
+			then Instance.new("WedgePart")
+			elseif shape == "CornerWedge" then Instance.new("CornerWedgePart")
+			else Instance.new("Part")
+		if part:IsA("Part") then
+			(part :: Part).Shape = (Enum.PartType :: any)[shape] or Enum.PartType.Block
+		end
+		part.Name = p.name or shape
 		part.Anchored = true
 		part.CanCollide = false
 		part.CanQuery = false
 		part.CanTouch = false
 		part.CastShadow = false
+		part.TopSurface = Enum.SurfaceType.Smooth
+		part.BottomSurface = Enum.SurfaceType.Smooth
 		part.Size = v3(p.size)
-		part.Color = Color3.fromRGB(163, 162, 165)
+		local c = p.color or { 163, 162, 165 }
+		part.Color = Color3.fromRGB(c[1], c[2], c[3])
 		pcall(function()
 			part.Material = (Enum.Material :: any)[p.material]
 		end)
-		local mesh = Instance.new("SpecialMesh")
-		mesh.MeshType = Enum.MeshType.FileMesh
-		mesh.MeshId = p.mesh
-		mesh.TextureId = p.tex
-		mesh.Scale = v3(p.scale)
-		mesh.Parent = part
 		part.Parent = vpf
-		table.insert(chest.parts, { part = part, mesh = mesh, cf = CFrame.new(table.unpack(p.cf)), lid = p.lid == true, scale = v3(p.scale) })
+		table.insert(chest.parts, { part = part, cf = CFrame.new(table.unpack(p.cf)), lid = p.lid == true, size = v3(p.size) })
 	end
+	-- the scale the parts' sizes were last set for (a number while uniform, nil once squashed)
+	chest.scaled = 1
 	return chest
 end
 
@@ -75,14 +82,20 @@ function ChestView.pose(chest: any, P: any)
 	local sxz = (1 + P.sq * 0.55) * P.s
 	local root = ChestView.root_cf(P)
 	local lid = chest.hinge * CFrame.Angles(math.rad(P.lid), 0, 0) * chest.hinge_inv
+	-- part sizes only change while the chest is scaled or squashed (the idle views never resize)
+	local uniform = sy == sxz
+	local resize = not (uniform and chest.scaled == sy)
+	chest.scaled = if uniform then sy else nil
 	for _, rec in chest.parts do
 		local rel: CFrame = if rec.lid then lid * rec.cf else rec.cf
 		local pos, rot = rel.Position, rel.Rotation
 		rec.part.CFrame = root * (CFrame.new(pos.X * sxz, pos.Y * sy, pos.Z * sxz) * rot)
-		local ax = math.abs(rot.RightVector.Y) * sy + (1 - math.abs(rot.RightVector.Y)) * sxz
-		local ay = math.abs(rot.UpVector.Y) * sy + (1 - math.abs(rot.UpVector.Y)) * sxz
-		local az = math.abs(rot.LookVector.Y) * sy + (1 - math.abs(rot.LookVector.Y)) * sxz
-		rec.mesh.Scale = rec.scale * Vector3.new(ax, ay, az)
+		if resize then
+			local ax = math.abs(rot.RightVector.Y) * sy + (1 - math.abs(rot.RightVector.Y)) * sxz
+			local ay = math.abs(rot.UpVector.Y) * sy + (1 - math.abs(rot.UpVector.Y)) * sxz
+			local az = math.abs(rot.LookVector.Y) * sy + (1 - math.abs(rot.LookVector.Y)) * sxz
+			rec.part.Size = rec.size * Vector3.new(ax, ay, az)
+		end
 	end
 end
 

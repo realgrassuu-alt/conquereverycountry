@@ -1,0 +1,89 @@
+{
+  "universe": 10773823004,
+  "note": "Developer products and passes of OUR universe that this fork uses. Dev products can never be deleted: never re-create a key.",
+  "products": {
+    "takeover": 3724049008,
+    "crate": 3724048956,
+    "crate_first": 3724048969,
+    "crate3": 3724048981,
+    "crate10": 3724049001,
+    "unlock_stars2x": 3724048917,
+    "starter_pack": 3724048939,
+    "unlock_mega": 3739083625,
+    "unlock_scatter": 3739083637,
+    "unlock_reinforce": 3739083642,
+    "unlock_artillery": 3739083650,
+    "unlock_airfield": 3739083658,
+    "unlock_railgun": 3739083667,
+    "unlock_reload2x": 3739083671,
+    "unlock_paratroopers": 3739719381,
+    "unlock_emp": 3739719447,
+    "unlock_orbital": 3739719477,
+    "unlock_card_luck": 3739723470,
+    "unlock_card_extra": 3739723496
+  },
+  "shop_flags": {
+    "lion_crest": 3739084452,
+    "wolf_pack": 3739084464,
+    "dragon_dynasty": 3739084472,
+    "phoenix": 3739084484,
+    "radioactive": 3739084489,
+    "warhead": 3739084497,
+    "mirv_storm": 3739084507,
+    "big_red_button": 3739084515,
+    "kraken": 3739084527,
+    "anchor": 3739084535,
+    "jolly_roger": 3739084548,
+    "lighthouse": 3739084566,
+    "astronaut": 3739084586,
+    "rocket": 3739084597,
+    "ringed_planet": 3739084606,
+    "comet": 3739084611,
+    "cat": 3739084616,
+    "capybara": 3739084620,
+    "rubber_duck": 3739084634,
+    "pizza": 3739084640,
+    "volcano": 3739084645,
+    "thunder": 3739084651,
+    "frost_crown": 3739084656,
+    "tornado": 3739084664
+  },
+  "images": {
+    "shopflags_small_1": 131373161238536,
+    "shopflags_big_1": 120659526769733,
+    "shopflags_big_2": 71224319504719
+  },
+  "off_sale_plague_passes": [
+    2071522398,
+    2071472402,
+    2069990125,
+    2072142267,
+    2072142268,
+    2070582759,
+    2071618352
+  ],
+  "map_themes": {
+    "note": "Game passes of the paid map themes (src/shared/Data/MapThemes.luau). Created 2026-12-03 through Open Cloud (tools/assets/game_passes.py), on sale at 99 Robux; icons are text-free renders of each theme (build/theme_icons, from tools/maps/style_preview.py).",
+    "atlas": {
+      "pass": 2108891876,
+      "name": "Atlas Map Theme",
+      "robux": 99,
+      "icon_asset": 83078975608119
+    },
+    "night": {
+      "pass": 2105784544,
+      "name": "Night Map Theme",
+      "robux": 99,
+      "icon_asset": 118321867419521
+    },
+    "earth": {
+      "pass": 2105724558,
+      "name": "Earth Map Theme",
+      "robux": 99,
+      "icon_asset": 89031191006078
+    }
+  },
+  "pending_products": {
+    "_note": "(round 5) Specs only: products NOT created yet. The lead creates each, puts its id in products and in src/shared/Data/Products.luau (id 0 there until then)."
+  }
+}

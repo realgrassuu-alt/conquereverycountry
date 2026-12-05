@@ -34,10 +34,11 @@ CrateButton.WAITING_WIGGLE_S = 1.2
 
 local GOLD = Color3.fromRGB(255, 190, 72)
 local GOLD_LIGHT = Color3.fromRGB(255, 226, 150)
-local FONT_B = Font.fromId(12187365977, Enum.FontWeight.Heavy)
+local FONT_B = UITheme.display(900)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -136,7 +137,7 @@ function CrateButton._build(self)
 	self._pill_text = new("TextLabel", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		Text = "CRATES",
+		Text = "Crates",
 		FontFace = FONT_B,
 		TextColor3 = Color3.fromRGB(46, 26, 4),
 		TextScaled = true,
@@ -254,7 +255,7 @@ function CrateButton._size_parts(self)
 	self._badge.Position = UDim2.fromOffset(s * 0.82, s * 0.16)
 	self._badge_icon.Size = UDim2.fromOffset(bh * 0.62, bh * 0.62)
 	self._badge_text.Size = UDim2.fromOffset(0, bh)
-	self._badge_text.TextSize = math.floor(bh * 0.7)
+	self._badge_text.TextSize = UITheme.raw_ts(math.floor(bh * 0.7), self._badge_text.FontFace)
 	self:_size_badge()
 	for _, sp in self._sparks do
 		sp.img.Size = UDim2.fromOffset(s * 0.1, s * 0.1)
@@ -303,11 +304,11 @@ function CrateButton.refresh(self)
 	elseif fake == "calm" then
 		allowed = false
 	end
-	local state, text, badge, icon = "calm", "LOCKER", nil, false
+	local state, text, badge, icon = "calm", "Locker", nil, false
 	if allowed and credits > 0 then
-		state, text, badge = "waiting", "OPEN", tostring(credits)
+		state, text, badge = "waiting", "Open", tostring(credits)
 	elseif allowed and not all_owned then
-		state, text = "offer", "CRATES"
+		state, text = "offer", "Crates"
 		local first = Products.crate_first
 		if (inv.crates_bought or 0) <= 0 and first and first.id ~= 0 then
 			badge, icon = tostring(Prices.robux("crate_first")), true

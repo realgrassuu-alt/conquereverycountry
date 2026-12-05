@@ -33,17 +33,54 @@ end
 local UIRules = {}
 UIRules.__index = UIRules
 
-UIRules.BUILD_KINDS = { "city", "port", "factory", "defense", "sam", "silo", "warship" }
+--- What everyone can build (ours, 2026-12-03: + Bank and Barracks after the Defense Post, the
+--- owner's order: city, port, factory, defense, bank, barracks, sam, silo, warship).
+UIRules.BUILD_KINDS = { "city", "port", "factory", "defense", "bank", "barracks", "sam", "silo", "warship" }
 UIRules.NUKE_KINDS = { "atom", "hydrogen", "mirv" }
---- Hotkeys 1..9, 0 in this order.
-UIRules.ACTIONS = { "city", "port", "factory", "defense", "sam", "silo", "warship", "atom", "hydrogen", "mirv" }
-UIRules.HOTKEYS = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" }
+--- Hotkeys 1..9, 0 in this order (UIInteract.HOTKEY_INDEX): 1-9 the nine buildings, 0 the Atom Bomb;
+--- the last two have none ("": - and = zoom the map).
+UIRules.ACTIONS = {
+	"city",
+	"port",
+	"factory",
+	"defense",
+	"bank",
+	"barracks",
+	"sam",
+	"silo",
+	"warship",
+	"atom",
+	"hydrogen",
+	"mirv",
+}
+UIRules.HOTKEYS = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "", "" }
 --- The Arsenal's kinds (Data/Arsenal: unlocked with Stars or Robux), in the order of its tray:
 --- structures, munitions launched like a nuke (the last two from their own structure: strikes), and
 --- the Reinforcements call. A locked one is offered in the Arsenal instead of doing anything.
-UIRules.ARSENAL_BUILD = { "artillery", "airfield", "railgun" }
-UIRules.ARSENAL_NUKES = { "mega", "scatter", "airstrike", "slug" }
-UIRules.ARSENAL = { "artillery", "airfield", "railgun", "mega", "scatter", "airstrike", "slug", "reinforce" }
+--- (round 5, agent N: + the Fortress; the EMP and the Eraser leave a silo; the orbital laser and
+--- paratroopers come from the sky, no launcher; Commandos are a call like Reinforcements)
+UIRules.ARSENAL_BUILD = { "artillery", "airfield", "railgun", "fortress" }
+UIRules.ARSENAL_NUKES = { "mega", "scatter", "emp", "eraser", "airstrike", "slug", "orbital", "paratroopers" }
+UIRules.ARSENAL = {
+	"artillery",
+	"airfield",
+	"railgun",
+	"fortress",
+	"mega",
+	"scatter",
+	"emp",
+	"eraser",
+	"airstrike",
+	"slug",
+	"orbital",
+	"paratroopers",
+	"reinforce",
+	"commandos",
+}
+--- The orders that aren't aimed (sent at once): Reinforcements, Commandos.
+UIRules.CALLS = { reinforce = true, commandos = true }
+--- Munitions with no launcher (they come from the sky): one click fires them.
+UIRules.SKY = { orbital = true, paratroopers = true }
 
 UIRules.TITLES = {
 	city = "City",
@@ -64,6 +101,14 @@ UIRules.TITLES = {
 	airstrike = "Air Strike",
 	slug = "Railgun Shot",
 	reinforce = "Reinforcements",
+	barracks = "Barracks",
+	bank = "Bank",
+	fortress = "Fortress",
+	emp = "EMP",
+	eraser = "Eraser",
+	orbital = "Orbital Laser",
+	paratroopers = "Paratroopers",
+	commandos = "Commandos",
 }
 UIRules.SHORT = {
 	city = "City",
@@ -84,12 +129,20 @@ UIRules.SHORT = {
 	airstrike = "Strike",
 	slug = "Slug",
 	reinforce = "Troops",
+	barracks = "Barracks",
+	bank = "Bank",
+	fortress = "Fortress",
+	emp = "EMP",
+	eraser = "Eraser",
+	orbital = "Laser",
+	paratroopers = "Drop",
+	commandos = "Elite",
 }
 UIRules.BLURBS = {
 	city = "Raises your troop cap by {city}. Joins the road network.",
 	port = "Coastal. Sends trade ships for gold and builds warships.",
 	factory = "Road hub. Trucks pay gold at every stop they pass.",
-	defense = "Land within {def_r} tiles costs attackers {def_mag}x the troops and {def_cost}x the time.",
+	defense = "Land within {def_r} tiles costs attackers {def_mag}x the troops and {def_cost}x the time.{def_boats}",
 	sam = "Shoots down bombs aimed within {sam_r} tiles. MIRV warheads can't be stopped.",
 	silo = "Required to launch nuclear weapons.",
 	warship = "Patrols where you send it: sinks transports, then warships, and captures trade ships. Heals at your ports.",
@@ -104,6 +157,14 @@ UIRules.BLURBS = {
 	airstrike = "Bombs a {air_blast}-tile circle: kills troops and wrecks structures. No SAM can stop it.",
 	slug = "A slug that takes a level off every structure it hits. Nothing intercepts it.",
 	reinforce = "Brings a fifth of your troop cap at once. Ready again every {rein_s} s.",
+	barracks = "Trains soldiers: your army grows back {bar_pct}% faster. More Barracks add less (up to {bar_max}%).",
+	bank = "Makes {bank_gold} gold every second, all by itself. Each extra Bank makes a bit less.",
+	fortress = "A super Defense Post: land within {fort_r} tiles costs attackers {fort_mag}x the troops and {fort_cost}x the time.",
+	emp = "Enemy buildings within {emp_r} tiles stop working for {emp_s} s. Cities are not hit.",
+	eraser = "All enemy land within {erase_r} tiles goes back to empty land. No fallout. Your land and allies are spared.",
+	orbital = "Burns a {orb_r}-tile circle of enemy land back to empty land, anywhere on the map. No SAM can stop it.",
+	paratroopers = "A quarter of your troops at home jump onto land up to {para_r} tiles from yours, even across the sea.",
+	commandos = "Your next attack on a country within {com_s} s fights as if it had twice the troops.",
 }
 
 --- Godot String.format({key: value}): replaces {key} placeholders.
@@ -124,6 +185,10 @@ function UIRules.blurb(kind: string): string
 		def_r = tostring(Defs.round(R.defense_range())),
 		def_mag = tostring(Defs.round(R.DEFENSE_POST_MAG)),
 		def_cost = tostring(Defs.round(R.DEFENSE_POST_COST)),
+		-- (2026-12-04 balance, "coastal guns": posts shell enemy boats when Rules.DEFENSE_POST_SHOOTS)
+		def_boats = if R.DEFENSE_POST_SHOOTS == true
+			then string.format(" Shells enemy boats within %d tiles.", Defs.round(R.DEFENSE_POST_TARGET_FULL / R.K_LIN))
+			else "",
 		sam_r = tostring(Defs.round(R.sam_range(1))),
 		mirv_n = tostring(R.MIRV_WARHEADS),
 		art_r = tostring(Defs.round(R.artillery_range())),
@@ -134,6 +199,18 @@ function UIRules.blurb(kind: string): string
 		scat_lo = tostring(R.SCATTER_MIN),
 		scat_hi = tostring(R.SCATTER_MAX),
 		rein_s = tostring(R.REINFORCE_COOLDOWN_TICKS // Defs.TICK_RATE),
+		bar_pct = tostring(Defs.round((R.BARRACKS_BOOST or 0) * 100)),
+		bar_max = tostring(Defs.round((R.BARRACKS_MAX or 0) * 100)),
+		bank_gold = T().fmt_num(R.BANK_GOLD or 0),
+		fort_r = tostring(Defs.round(R.fortress_range())),
+		fort_mag = string.format("%g", R.DEFENSE_POST_MAG * R.FORTRESS_MAG_EXTRA),
+		fort_cost = string.format("%g", R.DEFENSE_POST_COST * R.FORTRESS_COST_EXTRA),
+		emp_r = tostring(Defs.round(R.NUKE_RADIUS[Defs.N_EMP])),
+		emp_s = tostring(R.EMP_TICKS // Defs.TICK_RATE),
+		erase_r = tostring(Defs.round(R.NUKE_RADIUS[Defs.N_ERASER])),
+		orb_r = tostring(Defs.round(R.NUKE_RADIUS[Defs.N_ORBITAL])),
+		para_r = tostring(Defs.round(R.para_range())),
+		com_s = tostring(R.COMMANDO_ARM_TICKS // Defs.TICK_RATE),
 	})
 end
 
@@ -171,9 +248,57 @@ function UIRules.arsenal_locked(self: any, kind: string): boolean
 	return not (s ~= nil and type(s.has_unlock) == "function" and s:has_unlock(it.key))
 end
 
---- A strike: a munition its own structure fires (an Air Strike, a Railgun shot), not a silo.
+--- A strike: a munition its own structure fires (an Air Strike, a Railgun shot), not a silo — or
+--- (round 5) one from the sky (the orbital laser, paratroopers). One click fires it.
 function UIRules.is_strike(kind: string): boolean
-	return kind == "airstrike" or kind == "slug"
+	return kind == "airstrike" or kind == "slug" or UIRules.SKY[kind] == true
+end
+
+--- The Arsenal call / munition `kind`'s cooldown for the local player (Ev.ARSENAL; round 5): seconds
+--- until it is ready again, 0 now.
+function UIRules.arsenal_wait(self: any, kind: string): number
+	local s = self.ctx.state
+	local bit = Defs.UNLOCK[kind]
+	if s == nil or bit == nil or s.arsenal_ready == nil then
+		return 0
+	end
+	local ready = s.arsenal_ready[self.ctx:me() * 8192 + bit] or 0
+	return math.max(0, (ready - s.tick) / Defs.TICK_RATE)
+end
+
+--- Is any of the local player's land within paratrooper reach of `tile`? (the Sim's test:
+--- SimArsenal._para_base)
+function UIRules.para_reach(self: any, tile: number): boolean
+	local s = self.ctx.state
+	if s == nil or tile < 0 then
+		return false
+	end
+	local me = self.ctx:me()
+	local map = s.map
+	local W, H = map.W, map.H
+	local R = s.rules or Rules()
+	local r = R.para_range()
+	local ri = math.ceil(r)
+	local cx, cy = tile % W, tile // W
+	local range_d2 = map.range_d2 or Defs.range_d2
+	local r2 = r * r
+	for dy = -ri, ri do
+		local y = cy + dy
+		if y < 0 or y >= H then
+			continue
+		end
+		for dx = -ri, ri do
+			local x = cx + dx
+			if x < 0 or x >= W or dx * dx + dy * dy > r2 + 2 * ri then
+				continue
+			end
+			local t = y * W + x
+			if s:tile_owner(t) == me and range_d2(tile, t) <= r2 then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 --- The structure kind (Defs.S_*) a nuke / strike kind leaves from.
@@ -206,6 +331,10 @@ function UIRules.is_nuke(kind: string): boolean
 		or kind == "scatter"
 		or kind == "airstrike"
 		or kind == "slug"
+		or kind == "emp"
+		or kind == "eraser"
+		or kind == "orbital"
+		or kind == "paratroopers"
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -282,13 +411,13 @@ function UIRules.result_offers(award: any, inv: any, catalog: any, stars: number
 			key = goal.key,
 			ready = ready,
 			text = if ready
-				then "UNLOCK " .. string.upper(goal.title)
-				else string.format("%s  %s / %s", string.upper(goal.title), UICtx.commas(balance), UICtx.commas(goal.stars)),
+				then "Unlock " .. goal.title -- (this fork) sentence case, the item's own name
+				else string.format("%s  %s / %s", goal.title, UICtx.commas(balance), UICtx.commas(goal.stars)),
 		}
 	end
 	if not unlocks.stars2x and catalog.item("stars2x") ~= nil then
 		-- (a payout already doubled never gets here: its owner has the booster)
-		out.x2 = { text = string.format("WITH 2X STARS: +%s", UICtx.commas(math.floor(award.total) * 2)) }
+		out.x2 = { text = string.format("With 2x Stars: +%s", UICtx.commas(math.floor(award.total) * 2)) }
 	end
 	return out
 end
@@ -406,7 +535,7 @@ function UIRules.owned(self: any, kind: string): number
 	if kind == "mirv" then
 		return ctx.state.mirvs_launched or 0
 	end
-	if UIRules.is_nuke(kind) or kind == "reinforce" then
+	if UIRules.is_nuke(kind) or UIRules.CALLS[kind] then
 		return 0
 	end
 	-- Ports and factories share one count (Rules.cost_count_kinds).
@@ -490,6 +619,9 @@ function UIRules.cost(self: any, kind: string): number
 	local ctx = self.ctx
 	if kind == "reinforce" then
 		return Rules().REINFORCE_COST
+	end
+	if kind == "commandos" then
+		return Rules().COMMANDO_COST
 	end
 	if ctx.state == nil then
 		return UIRules.rules_cost(kind, 0)
@@ -576,7 +708,17 @@ function UIRules.availability(self: any, kind: string): { [string]: any }
 		out.locked = true
 		return out
 	end
-	if UIRules.is_nuke(kind) then
+	-- (round 5) the new calls and munitions wait out their cooldown (Rules.ARSENAL_COOLDOWN)
+	local wait_s = self:arsenal_wait(kind)
+	if wait_s > 0 then
+		out.reason = "Ready in " .. T().fmt_time(math.ceil(wait_s))
+		return out
+	end
+	if kind == "commandos" and ((s.commandos_until and s.commandos_until[o.id]) or 0) > s.tick then
+		out.reason = "Commandos ready: attack a country"
+		return out
+	end
+	if UIRules.is_nuke(kind) and not UIRules.SKY[kind] then
 		-- the structure it leaves from: a silo, or (strikes) an airfield / a railgun
 		local lk = UIRules.launcher(kind)
 		local title = Defs.STRUCT_TITLES[lk]
@@ -648,7 +790,23 @@ end
 
 --- Structure kinds an own structure of the same kind upgrades instead of a new build (defense posts
 --- are not upgradable).
-UIRules.UPGRADABLE = { "city", "port", "factory", "sam", "silo" }
+UIRules.UPGRADABLE = { "city", "port", "factory", "barracks", "bank", "sam", "silo" }
+
+--- The share the local player's finished Barracks levels add to their troop growth (the 5th argument
+--- of Rules.troop_growth, like Sim._economy_tick passes it): 0 without one.
+function UIRules.troop_boost(self: any): number
+	local s = self.ctx.state
+	if s == nil then
+		return 0.0
+	end
+	local levels = 0
+	for _, st in self:_mine(s).list[Defs.S_BARRACKS + 1] do
+		if st.active_tick <= s.tick then
+			levels += st.level or 1
+		end
+	end
+	return Rules().barracks_boost(levels)
+end
 
 --- Bulk menus (four fixed slots: x1, two steps, then the most the
 --- player can do right now): structure upgrades x1 / x5 / x10 / xMax, atom bombs x1 / x2 / x5 / xMax
@@ -903,6 +1061,16 @@ function UIRules._placement_exact(self: any, kind: string, tile: number): { [str
 				out.reason = "Out of your Airfields' reach"
 				return out
 			end
+			if kind == "paratroopers" then
+				if not map:is_land(tile) then
+					out.reason = "Pick land to drop on"
+				elseif not self:para_reach(tile) then
+					out.reason = "Too far from your land"
+				else
+					out.ok = true
+				end
+				return out
+			end
 			if own == 0 then
 				out.warn = "Nobody's land: nothing to hit"
 			end
@@ -1073,7 +1241,12 @@ function UIRules._primary(self: any, tile: number): { [string]: any }
 		out.reason = if ctx:terrain_at(tile) == Defs.T_ICECAP then "Antarctica cannot be claimed" else ""
 		return out
 	end
-	-- Fallout stays until the land is conquered again; taking it is slow and costly.
+	-- Fallout (ours, 2026-12-05, Core/SimFallout): a fresh blast's burns and nothing enters it; then
+	-- ash, slow and costly to take but paying salvage gold, until it heals back to free land.
+	if own == 0 and s.is_hot ~= nil and s:is_hot(tile) then
+		out.reason = "Still burning. Wait for it to cool"
+		return out
+	end
 	local fallout = own == 0 and s:has_fallout(tile)
 	local share = ctx:order_ratio()
 	local troops = (o.troops or 0) * share
@@ -1096,7 +1269,7 @@ function UIRules._primary(self: any, tile: number): { [string]: any }
 	if land then
 		out.type = if own == 0 then "expand" else "attack"
 		out.ok = true
-		out.verb = if own == 0 then (if fallout then "Expand into fallout" else "Expand") else "Attack"
+		out.verb = if own == 0 then (if fallout then "Retake ash" else "Expand") else "Attack"
 		out.icon = "attack"
 		return out
 	end
@@ -1277,7 +1450,7 @@ function UIRules.radial_items(self: any, tile: number): { { [string]: any } }
 			end
 		end
 		for _, k in kinds do
-			if self:struct_count(UIRules.launcher(k)) > 0 then
+			if UIRules.SKY[k] or self:struct_count(UIRules.launcher(k)) > 0 then
 				table.insert(launch_kinds, k)
 			end
 		end

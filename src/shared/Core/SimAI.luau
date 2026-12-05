@@ -273,6 +273,7 @@ function SimAI:tick(sim)
 		end
 		if self.started[id] == 0 then
 			self:_first_attack(sim, id)
+			Coop.check() -- (round 6 perf: the nations' first attacks came one after another in one piece)
 			continue
 		end
 		next_think[id] = t + NATION_THINK + rng:randi_range(-3, 3)
@@ -370,6 +371,9 @@ function SimAI:_think_nation(sim, id: number)
 	local troops = sim.o_troops[id]
 	local fill = troops / math.max(sim.o_cap[id], 1.0)
 	sim:scan_border(id, math.ceil(400 * sim.R.LEGACY_LIN))
+	-- (round 6 perf: a local match's step may stop between the parts of one nation's turn, each a
+	-- Coop.check: one turn ran 3-15 ms in one piece on a PC. A no-op on the server and in tests)
+	Coop.check()
 	self:_consider_retint(sim, id, age)
 	if self:_consider_capitulation(sim, id, age) then
 		return
@@ -391,20 +395,25 @@ function SimAI:_think_nation(sim, id: number)
 	end
 	-- Nuked land: with no clean land to take and no war
 	-- started, a nation at its trigger ratio slowly re-settles bordering fallout.
+	-- (ours, SimFallout: sc_fallout_tile is ash only, never a hot tile (SimState._scan_nb); ash pays
+	-- salvage gold, so a nation goes for it once its troops fill Rules.FALLOUT_AI_FILL above its
+	-- reserve, before its trigger ratio)
 	if
 		due
 		and not warred
 		and not defended
 		and sim.sc_neutral == 0
 		and sim.sc_fallout_tile >= 0
-		and fill >= self.trigger_r[id]
+		and fill >= math.min(self.trigger_r[id], self.reserve_r[id] + Rules.FALLOUT_AI_FILL)
 	then
 		local send2 = _above(sim, id, self.reserve_r[id]) * 0.5
 		if send2 * troops >= 1.0 then
 			sim:intent_attack(id, sim.sc_fallout_tile, send2)
 		end
 	end
+	Coop.check()
 	self:_consider_build(sim, id, age)
+	Coop.check()
 	if due then
 		self:_maybe_spawn_warship(sim, id)
 		self:_counter_infestation(sim, id)
@@ -412,8 +421,10 @@ function SimAI:_think_nation(sim, id: number)
 	if not warred and sim.sc_neutral == 0 then
 		self:_consider_boat(sim, id, age)
 	end
+	Coop.check()
 	self:_consider_mopup(sim, id, age)
 	self:_consider_invasion(sim, id, age)
+	Coop.check()
 	self:_consider_nuke(sim, id, age)
 	self:_consider_diplomacy(sim, id, age)
 end
@@ -1212,7 +1223,16 @@ local TRIBE_DELETE_COOLDOWN = SimAI.TRIBE_DELETE_COOLDOWN
 local TRIBE_DELETE_DELAY = SimAI.TRIBE_DELETE_DELAY
 local T_LAKE = Defs.T_LAKE
 local F_FALLOUT = Defs.F_FALLOUT
-local STRUCTURE_KINDS = { Defs.S_CITY, Defs.S_PORT, Defs.S_FACTORY, Defs.S_DEFENSE, Defs.S_SAM, Defs.S_SILO }
+local STRUCTURE_KINDS = {
+	Defs.S_CITY,
+	Defs.S_PORT,
+	Defs.S_FACTORY,
+	Defs.S_DEFENSE,
+	Defs.S_SAM,
+	Defs.S_SILO,
+	Defs.S_BARRACKS,
+	Defs.S_BANK,
+}
 -- Cardinal steps (x, y) of the shore probes.
 local PROBE_DX = { 0, 0, -1, 1 }
 local PROBE_DY = { -1, 1, 0, 0 }
@@ -1499,19 +1519,30 @@ end
 
 --- Closest pair of tiles: both lists sorted by x, then a sweep keeping the closest (manhattan) pair
 --- it passes. Returns the tile of `ys` of that pair (-1 when a list is empty).
+-- (perf: a list sorts by x, then by tile, as the plain numbers x * KEY_SPAN + tile, tile < KEY_SPAN: the
+-- same order as a Luau comparator, without calling one per comparison; a big owner's coast took 12 ms
+-- to sort that way in one piece)
+local KEY_SPAN = 2147483648
+local function sort_by_x(W: number, list: { number })
+	local n = #list
+	for i = 1, n do
+		local t = list[i]
+		list[i] = (t % W) * KEY_SPAN + t
+	end
+	table.sort(list)
+	for i = 1, n do
+		list[i] = list[i] % KEY_SPAN
+	end
+end
+
 function SimAI._closest_two(W: number, xs: { number }, ys: { number }): number
 	if #xs == 0 or #ys == 0 then
 		return -1
 	end
-	local function by_x(a: number, b: number): boolean
-		local ax, bx = a % W, b % W
-		if ax ~= bx then
-			return ax < bx
-		end
-		return a < b
-	end
-	table.sort(xs, by_x)
-	table.sort(ys, by_x)
+	sort_by_x(W, xs)
+	Coop.check()
+	sort_by_x(W, ys)
+	Coop.check()
 	local i, j = 1, 1
 	local nx, ny = #xs, #ys
 	local best = math.huge

@@ -77,10 +77,48 @@ function EventFeed.apply_layout_top(self, y: number)
 	self._top_limit = 0.0
 end
 
+-- (round 6 perf, agent R) UIRoot's poll places the feed twice a second, and each time queue_layout made
+-- the kit lay the whole UI tree out again although nothing had moved (half of all full layouts in a
+-- match). The stack's placement is compared with what it was; only a change lays it out.
+local PLACE_FIELDS = {
+	"anchor_left",
+	"anchor_right",
+	"anchor_top",
+	"anchor_bottom",
+	"grow_horizontal",
+	"grow_vertical",
+	"alignment",
+	"offset_left",
+	"offset_right",
+	"offset_top",
+	"offset_bottom",
+}
+
+local function place_was(st: any, into: { any })
+	for i, f in PLACE_FIELDS do
+		into[i] = st[f]
+	end
+end
+
+local function place_moved(st: any, was: { any }): boolean
+	for i, f in PLACE_FIELDS do
+		if was[i] ~= st[f] then
+			return true
+		end
+	end
+	return false
+end
+
 function EventFeed.apply_layout(self, bottom_y: number)
 	local ctx = self.ctx
 	local st = self._stack
 	self._bottom = bottom_y
+	local was = self._place_was
+	if was == nil then
+		was = {}
+		self._place_was = was
+	end
+	place_was(st, was)
 	if ctx.compact then
 		-- Phones: a narrow column under the top bar (top-left), clear of the globe's centre and of
 		-- the bottom-left thumb area where target / inspect cards appear.
@@ -90,18 +128,20 @@ function EventFeed.apply_layout(self, bottom_y: number)
 		st.anchor_left, st.anchor_right, st.anchor_top, st.anchor_bottom = 0.0, 0.0, 0.0, 0.0
 		st.grow_vertical = W.GROW_END
 		st.grow_horizontal = W.GROW_END
-		st:set_alignment(W.ALIGN_BEGIN)
+		st.alignment = W.ALIGN_BEGIN -- (Box.set_alignment without its queue_layout: see place_moved)
 		st.offset_left = lx
 		st.offset_right = lx + cw
 		st.offset_top = ty
 		st.offset_bottom = ty
 		st:set_min_size(Vector2.new(cw, 0))
 		self._top_limit = ty
-		st:queue_layout()
+		if place_moved(st, was) then
+			st:queue_layout()
+		end
 		self:_trim()
 		return
 	end
-	st:set_alignment(W.ALIGN_END)
+	st.alignment = W.ALIGN_END
 	local left = if not ctx.compact then 16.0 + ctx.insets.x else 8.0 + ctx.insets.x
 	local w = if not ctx.compact then 340.0 else 290.0
 	st.anchor_left, st.anchor_right, st.anchor_top, st.anchor_bottom = 0.0, 0.0, 1.0, 1.0
@@ -115,7 +155,9 @@ function EventFeed.apply_layout(self, bottom_y: number)
 	-- Never grow into the reserved top-left area (Roblox top bar / chat).
 	local reserved = if not ctx.compact then ctx.reserved_top_left.Max.Y else 64.0
 	self._top_limit = reserved + 12.0 + ctx.insets.y
-	st:queue_layout()
+	if place_moved(st, was) then
+		st:queue_layout()
+	end
 	self:_trim()
 end
 

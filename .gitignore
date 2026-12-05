@@ -7,3 +7,17 @@ __pycache__/
 assets/audio/
 .claude/worktrees/
 src/server/Lobbies/Secret.luau
+# (Conquer Every Country, 2026-12-05) never commit place files, recordings, local scratch or keys
+*.rbxl
+*.rbxlx
+*.mp4
+*.mkv
+*.mov
+*.webm
+scratchpad/
+.DS_Store
+.env
+*.key
+# private working notes (the release checklist); CLAUDE.md's local notes are kept out with
+# `git update-index --skip-worktree CLAUDE.md` (the repo keeps upstream's copy)
+docs/RELEASE.md

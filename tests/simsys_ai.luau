@@ -5,6 +5,7 @@ local F = require("./simsys_fixture")
 local Defs, Rules = F.Defs, F.Rules
 local expect, near = F.expect, F.near
 local SimAI = require("../src/shared/Core/SimAI")
+local SimAIEconomy = require("../src/shared/Core/SimAIEconomy")
 local WorldMap = require("../src/shared/Core/WorldMap")
 
 -- =============================================================================================
@@ -108,12 +109,19 @@ do
 	end
 	local real_tiles = sim.o_tiles[N1]
 	sim.o_tiles[N1] = 100000 -- not crowded: no upgrade branch
-	local function decide(counts, age, gold)
-		for k = 0, 7 do
-			sim.o_scount[N1 * 16 + k] = counts[k] or 0
-			sim.o_slevel[N1 * 16 + k] = counts[k] or 0
-			sim.o_built[N1 * 16 + k] = counts[k] or 0
+	-- Ours (2026-12-03): Banks and Barracks count as built to their cap unless a case names them,
+	-- so upstream's build-order cases read as they always did.
+	local OURS_DONE = { [Defs.S_BANK] = SimAIEconomy.BANK_MAX, [Defs.S_BARRACKS] = SimAIEconomy.BARRACKS_MAX }
+	local function set_counts(counts)
+		for k = 0, Defs.STRUCT_KIND_COUNT - 1 do
+			local n = counts[k] or OURS_DONE[k] or 0
+			sim.o_scount[N1 * 16 + k] = n
+			sim.o_slevel[N1 * 16 + k] = n
+			sim.o_built[N1 * 16 + k] = n
 		end
+	end
+	local function decide(counts, age, gold)
+		set_counts(counts)
 		sim.o_gold[N1] = gold or 100000000
 		sim.tick = 100000
 		sim.playing_since = sim.tick - (age or 3000)
@@ -158,11 +166,7 @@ do
 	)
 	ai.rank[N1] = 13
 	local function decide_rank(counts, age, rank)
-		for k = 0, 7 do
-			sim.o_scount[N1 * 16 + k] = counts[k] or 0
-			sim.o_slevel[N1 * 16 + k] = counts[k] or 0
-			sim.o_built[N1 * 16 + k] = counts[k] or 0
-		end
+		set_counts(counts)
 		sim.o_gold[N1] = 100000000
 		sim.playing_since = sim.tick - age
 		ai.last_build[N1] = -1000
@@ -187,6 +191,58 @@ do
 			== "city",
 		"at most 3 silos"
 	)
+	-- Ours (2026-12-03): Banks after factories, Barracks after Banks once the land grab is over.
+	-- 2026-12-04 balance: the AI builds neither (BANK_MAX / BARRACKS_MAX 0: every AI-only and seat-bot
+	-- run where nations built either one ended faster than upstream). The rule below is still
+	-- tested with one of each allowed (BANK_PER_CITY 0.2, BARRACKS_PER_CITY 0.15 at Standard).
+	local B, K = Defs.S_BANK, Defs.S_BARRACKS
+	expect(SimAIEconomy.BANK_MAX == 0 and SimAIEconomy.BARRACKS_MAX == 0, "the AI builds no Bank and no Barracks")
+	expect(
+		decide({ [S.S_CITY] = 20, [S.S_PORT] = 15, [S.S_FACTORY] = 4, [B] = 0, [K] = 0 }, 3000) == "sam",
+		"so 20 cities and no Bank or Barracks: SAMs next, as upstream"
+	)
+	local bank_max0, barracks_max0 = SimAIEconomy.BANK_MAX, SimAIEconomy.BARRACKS_MAX
+	SimAIEconomy.BANK_MAX, SimAIEconomy.BARRACKS_MAX = 1, 1
+	OURS_DONE[B], OURS_DONE[K] = 1, 1
+	expect(
+		decide({ [S.S_CITY] = 10, [S.S_PORT] = 7, [S.S_FACTORY] = 2, [B] = 0 }, 3000) == "bank",
+		"a Bank while banks < int(10 x 0.2) (Standard), before SAMs"
+	)
+	expect(
+		decide({ [S.S_CITY] = 10, [S.S_PORT] = 7, [S.S_FACTORY] = 2, [B] = 1, [K] = 0 }, 3000) == "barracks",
+		"then Barracks while < int(10 x 0.15)"
+	)
+	expect(
+		decide({ [S.S_CITY] = 10, [S.S_PORT] = 7, [S.S_FACTORY] = 2, [B] = 1, [K] = 0 }, 1000) ~= "barracks",
+		"no Barracks before NATION_WAR_AGE"
+	)
+	expect(
+		decide({ [S.S_CITY] = 4, [S.S_PORT] = 3, [B] = 0 }, 1000) == "city"
+			and decide({ [S.S_CITY] = 5, [S.S_PORT] = 3, [S.S_FACTORY] = 1, [B] = 0 }, 1000) == "bank",
+		"the first Bank at the fifth city (Standard)"
+	)
+	expect(
+		decide({ [S.S_CITY] = 20, [S.S_PORT] = 15, [S.S_FACTORY] = 4, [B] = 1, [K] = 1, [S.S_SAM] = 4, [S.S_SILO] = 3 }, 3000)
+			== "city",
+		"at most 1 Bank and 1 Barracks (20 cities would allow 4 and 3)"
+	)
+	sim.difficulty = 0
+	expect(
+		decide({ [S.S_CITY] = 6, [S.S_PORT] = 4, [S.S_FACTORY] = 1, [B] = 0 }, 1000) == "city"
+			and decide({ [S.S_CITY] = 7, [S.S_PORT] = 5, [S.S_FACTORY] = 1, [B] = 0 }, 1000) == "bank",
+		"Easy: the first Bank at the seventh city"
+	)
+	sim.difficulty = 1
+	local bank_max = SimAIEconomy.BANK_MAX
+	SimAIEconomy.BANK_MAX = 3 -- (the perceived price of a second Bank, were one allowed)
+	expect(
+		decide({ [S.S_CITY] = 10, [S.S_PORT] = 7, [S.S_FACTORY] = 2, [B] = 1 }, 3000, Rules.build_cost("bank", 1) * 1.9)
+			~= "bank",
+		"a second Bank is perceived at x(1 + banks)"
+	)
+	SimAIEconomy.BANK_MAX = bank_max
+	SimAIEconomy.BANK_MAX, SimAIEconomy.BARRACKS_MAX = bank_max0, barracks_max0
+	OURS_DONE[B], OURS_DONE[K] = bank_max0, barracks_max0
 	-- perceived cost: gold below MIRV + hydrogen, each owned structure adds its price, from the
 	-- third city on (CITIES_BEFORE_SAVING)
 	expect(
@@ -246,7 +302,7 @@ do
 	ai._pick_site = nil
 	ai.crowded_first[N1] = 1 -- (its first structure stands)
 	sim.o_tiles[N1] = real_tiles
-	for k = 0, 7 do
+	for k = 0, Defs.STRUCT_KIND_COUNT - 1 do
 		sim.o_scount[N1 * 16 + k] = 0
 		sim.o_slevel[N1 * 16 + k] = 0
 		sim.o_built[N1 * 16 + k] = 0
@@ -324,7 +380,7 @@ do
 		+ math.clamp((dist - Rules.HUMAN_GRACE_NEAR) * Rules.HUMAN_GRACE_PER_TILE, 0, Rules.HUMAN_GRACE_MAX_EXTRA)
 	expect(
 		not ai:_may_attack_human(sim, N1, H, grace - 1) and ai:_may_attack_human(sim, N1, H, grace),
-		"grace = 3 min (Standard) + jitter + distance extra"
+		"grace = 3.3 min (Standard) + jitter + distance extra"
 	)
 	ai.attackers_on[H] = Rules.MAX_AI_WARS_ON_HUMAN[1]
 	expect(not ai:_may_attack_human(sim, N1, H, grace + 1000), "at most 2 AI nations at war with a human (Standard)")
@@ -336,7 +392,11 @@ do
 		not ai:_may_attack_human(sim, N1, H, g2 - 1) and ai:_may_attack_human(sim, N1, H, g2),
 		"distant nations wait longer (≤ 2 min extra)"
 	)
-	expect(Rules.human_grace_ticks(0) == 3000 and Rules.human_grace_ticks(2) == 1200, "grace 5 / 3 / 2 min")
+	-- OURS (2026-12-03 balance): +10% on every difficulty (upstream 3000 / 1800 / 1200)
+	expect(
+		Rules.human_grace_ticks(0) == 3000 and Rules.human_grace_ticks(1) == 1800 and Rules.human_grace_ticks(2) == 1200,
+		"grace 5.5 / 3.3 / 2.2 min"
+	)
 end
 
 -- =============================================================================================

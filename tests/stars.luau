@@ -176,7 +176,9 @@ do
 	local seen, bits = {}, {}
 	local ok = true
 	for _, it in Arsenal.ITEMS do
-		if seen[it.key] or Products[it.product] == nil or Products[it.product].grants ~= "unlock:" .. it.key then
+		-- (round 5: a campaign reward has no product, agent N)
+		local sold = it.campaign == nil
+		if seen[it.key] or (sold and (Products[it.product] == nil or Products[it.product].grants ~= "unlock:" .. it.key)) then
 			ok = false
 		end
 		seen[it.key] = true
@@ -191,7 +193,9 @@ do
 		end
 	end
 	expect(ok, "unique keys, a product each, the Sim's bits, two perks and a short tagline")
-	expect(#Arsenal.ITEMS == 8, "six units and two boosters")
+	-- (round 5: + paratroopers, EMP, orbital laser and the campaign's Fortress, Commandos, Eraser
+	-- (agent N); + the war cards' two boosters (agent M))
+	expect(#Arsenal.ITEMS == 16, "twelve units and four boosters")
 	expect(Arsenal.item("mega").stars == 20000 and Arsenal.item("railgun").stars == 500000, "Stars prices")
 	expect(
 		Arsenal.item("stars2x").stars == nil and Arsenal.item("reload2x").stars == nil,
@@ -202,7 +206,7 @@ do
 	expect(Arsenal.mask({ "artillery", "stars2x", "nope" }) == Defs.UNLOCK.artillery, "mask of a list")
 	expect(Arsenal.mask(nil) == 0, "mask of nothing")
 	expect(
-		Arsenal.next_goal({}).key == "mega" and Arsenal.next_goal({ mega = true }).key == "scatter",
+		Arsenal.next_goal({}).key == "mega" and Arsenal.next_goal({ mega = true }).key == "paratroopers",
 		"next goal: the cheapest not owned"
 	)
 	local all = {}

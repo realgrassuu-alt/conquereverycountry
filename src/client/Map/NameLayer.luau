@@ -31,7 +31,9 @@ local readu8 = buffer.readu8
 local NameLayer = {}
 NameLayer.__index = NameLayer
 
-NameLayer.FONT = Font.fromId(12187365977, Enum.FontWeight.Bold)
+-- (this fork) the UI's body face, Roboto (UITheme.BODY_FAMILY; upstream: Rubik). Same size at the same
+-- TextSize, so the layout is unchanged.
+NameLayer.FONT = Font.new("rbxasset://fonts/families/Roboto.json", Enum.FontWeight.Bold)
 NameLayer.NAME_SCALE_FACTOR = 0.4
 NameLayer.NAME_SCALE_CAP = 3.0
 NameLayer.TROOP_SIZE_MULT = 0.6
@@ -53,7 +55,7 @@ NameLayer.SPAWN_DIAMETER = 8 -- full-size tiles
 NameLayer.BUDGET_S = 0.0015
 --- Tiles a flood fill takes between two looks at the clock (Coop.check).
 NameLayer.FILL_CHECK = 2048
---- Text line height / TextSize for Rubik.
+--- Text line height / TextSize (Roboto's, like upstream's Rubik: 1).
 NameLayer.LINE_K = 1.0
 --- The local player's name line is at most this share of the view's height (OWN_MAX_MIN_PX at least);
 --- its head, flag, troops and crown follow it. Every other name is sized by its land, and a
@@ -62,6 +64,30 @@ NameLayer.LINE_K = 1.0
 NameLayer.OWN_MAX_VH = 0.04
 NameLayer.OWN_MAX_MIN_PX = 18.0
 NameLayer.CROWN_MIN_PX = 16
+--- (ours, perf 2026-12-04) The TextSizes a plate's text may have: a plate's size between two of them
+--- is its UIScale. A pinch changed every shown name's TextSize on every frame (each a re-shape of its
+--- text, a new layout of its plate and three frames of AbsoluteSize reads, all labels at once); now a
+--- zoom changes their UIScale and only crossing a step changes the text. Steps about 18% apart.
+NameLayer.TEXT_STEPS = { 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 19, 22, 26, 31, 37, 44, 52, 62, 74, 88, 100 }
+
+--- The TextSize for a plate `px` px tall: the step nearest it (by ratio), 100 at most.
+function NameLayer.text_step(px: number): number
+	local steps = NameLayer.TEXT_STEPS
+	if px >= steps[#steps] then
+		return steps[#steps]
+	end
+	if px <= steps[1] then
+		return steps[1]
+	end
+	for i = 2, #steps do
+		local hi = steps[i]
+		if px <= hi then
+			local lo = steps[i - 1]
+			return if px * px < lo * hi then lo else hi
+		end
+	end
+	return steps[#steps]
+end
 
 type Plate = {
 	frame: Frame,
@@ -84,6 +110,12 @@ type Plate = {
 	text: string,
 	troop_text: string,
 	px: number,
+	-- (ours, perf) the TextSize step, the UIScale, the position written, the UIScale when `abs` was read
+	tsz: number?,
+	sc: number?,
+	fx: number?,
+	fy: number?,
+	abs_sc: number?,
 	shown: boolean,
 	rect: { number },
 }
@@ -486,6 +518,9 @@ function NameLayer._plate(self: any, id: number): Plate
 	name.LayoutOrder = 1
 	local troops, ts = new_text(f, "Troops", 21)
 	troops.LayoutOrder = 2
+	-- (ours: a number that changes every tick; Roblox's auto-translation looked at each new text,
+	-- LocalizationService::attemptLocalization, up to 3 ms of a frame with every plate's at once)
+	troops.AutoLocalize = false
 	f.Parent = self.root
 	p = {
 		frame = f,
@@ -628,7 +663,7 @@ function NameLayer.tick(self: any, dt: number)
 			p.face_id = face_id
 			p.face.Image = if face_id > 0 then Cosmetics.face_image(face_id) else ""
 			p.face.Visible = face_id > 0
-			p.px = -1 -- size the head with the name
+			p.px, p.tsz = -1, nil -- size the head with the name
 			p.size_dirty = 3
 		end
 		local fid = if cz ~= nil and cz.flag ~= nil then cz.flag else ""
@@ -643,7 +678,7 @@ function NameLayer.tick(self: any, dt: number)
 			else
 				p.flag.Visible = false
 			end
-			p.px = -1 -- size the flag with the name
+			p.px, p.tsz = -1, nil -- size the flag with the name
 			p.size_dirty = 3
 		end
 		local bots = self.admin_bots
@@ -651,7 +686,7 @@ function NameLayer.tick(self: any, dt: number)
 		if human ~= p.human then
 			p.human = human
 			p.badge.Visible = human
-			p.px = -1 -- resize the badge with the plate
+			p.px, p.tsz = -1, nil -- resize the badge with the plate
 		end
 		local troops = o.troops or 0
 		if p.troop_n ~= troops then
@@ -663,29 +698,34 @@ function NameLayer.tick(self: any, dt: number)
 				p.size_dirty = 3
 			end
 		end
-		-- size: TextSize caps at 100, a UIScale takes the rest
+		-- size: TextSize from NameLayer.TEXT_STEPS (100 at most), a UIScale takes the rest
 		local px = math.floor(line_px * 2 + 0.5) / 2
 		if px ~= p.px then
 			p.px = px
-			p.size_dirty = 3
-			local ts = math.min(px, 100)
+			local ts = NameLayer.text_step(px)
 			local sc = px / ts
-			p.name.TextSize = ts
-			p.troops.TextSize = math.max(1, ts * NameLayer.TROOP_SIZE_MULT)
-			if p.flag.Visible then
-				-- a flag about as tall as the capitals, its own aspect kept (Fit)
-				local fh = math.max(4, math.round(ts * 0.78))
-				p.flag.Size = UDim2.fromOffset(math.round(fh * 1.5), fh)
+			if ts ~= p.tsz then
+				-- (a new step: the text is shaped again and the plate laid out again)
+				p.tsz = ts
+				p.size_dirty = 3
+				p.name.TextSize = ts
+				p.troops.TextSize = math.max(1, ts * NameLayer.TROOP_SIZE_MULT)
+				if p.flag.Visible then
+					-- a flag about as tall as the capitals, its own aspect kept (Fit)
+					local fh = math.max(4, math.round(ts * 0.78))
+					p.flag.Size = UDim2.fromOffset(math.round(fh * 1.5), fh)
+				end
+				if p.face.Visible then
+					-- a head about as tall as the name's line
+					local hh = math.max(6, math.round(ts * 1.05))
+					p.face.Size = UDim2.fromOffset(hh, hh)
+				end
+				local stroke = math.max(1, ts * NameLayer.OUTLINE_K)
+				p.name_stroke.Thickness = stroke
+				p.troop_stroke.Thickness = math.max(1, stroke * NameLayer.TROOP_SIZE_MULT)
 			end
-			if p.face.Visible then
-				-- a head about as tall as the name's line
-				local hh = math.max(6, math.round(ts * 1.05))
-				p.face.Size = UDim2.fromOffset(hh, hh)
-			end
+			p.sc = sc
 			p.scaler.Scale = sc
-			local stroke = math.max(1, ts * NameLayer.OUTLINE_K)
-			p.name_stroke.Thickness = stroke
-			p.troop_stroke.Thickness = math.max(1, stroke * NameLayer.TROOP_SIZE_MULT)
 			if p.human then
 				-- readable even on a tiny nation: at least 9 px on screen
 				local bsz = math.max(ts * 0.42, 9 / sc)
@@ -694,20 +734,33 @@ function NameLayer.tick(self: any, dt: number)
 			end
 		end
 		-- (wx, wy) is the name line's centre: the plate hangs from the top of the name line
+		-- (ours: the last position written kept as numbers: reading Position back from Roblox and a new
+		-- UDim2 for every plate on every frame were most of a still frame's cost here)
 		local top = math.round(sy - px * 0.5)
-		local pos = UDim2.fromOffset(math.round(sx), top)
-		if p.frame.Position ~= pos then
-			p.frame.Position = pos
+		local left = math.round(sx)
+		if left ~= p.fx or top ~= p.fy then
+			p.fx, p.fy = left, top
+			p.frame.Position = UDim2.fromOffset(left, top)
 		end
 		-- (AbsoluteSize can force a GUI layout pass: read it only for a few frames after the text or
-		-- size changed — the layout may settle a frame late)
-		if p.abs == nil or (p.size_dirty or 0) > 0 then
-			p.size_dirty = math.max(0, (p.size_dirty or 1) - 1)
-			p.abs = p.frame.AbsoluteSize
+		-- the TextSize changed — the layout may settle a frame late. A zoom only changes the UIScale:
+		-- the size read last is scaled by the same factor)
+		-- (ours, round 6: only the local player's plate has a rect reader, local_label_rect; reading
+		-- every shown plate's AbsoluteSize for 3 frames after each troop-count change forced a GUI
+		-- layout of the labels several times a second)
+		if id == st.local_owner then
+			local sc_now = p.sc or 1
+			if p.abs == nil or (p.size_dirty or 0) > 0 then
+				p.size_dirty = math.max(0, (p.size_dirty or 1) - 1)
+				p.abs = p.frame.AbsoluteSize
+				p.abs_sc = sc_now
+			end
+			local sz = p.abs
+			local k_sc = sc_now / (p.abs_sc or sc_now)
+			local szx, szy = sz.X * k_sc, sz.Y * k_sc
+			local r = p.rect
+			r[1], r[2], r[3], r[4] = sx - szx * 0.5, top, sx + szx * 0.5, top + szy
 		end
-		local sz = p.abs
-		local r = p.rect
-		r[1], r[2], r[3], r[4] = sx - sz.X * 0.5, top, sx + sz.X * 0.5, top + sz.Y
 		local z = if hovered then 22 else 20
 		if p.z ~= z then
 			p.z = z

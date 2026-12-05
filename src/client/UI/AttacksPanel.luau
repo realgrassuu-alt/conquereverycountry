@@ -181,7 +181,7 @@ function AttacksPanel.new(c: any)
 	self._icon = T.icon_rect("attack", 13.0, T.AMBER)
 	self._icon.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(self._icon)
-	self._title = T.label("ATTACKS", 12, 800, T.TEXT, 2)
+	self._title = T.label("Attacks", 12, 800, T.TEXT, 0.5)
 	head:add_child(self._title)
 	local sp = W.Control.new()
 	sp.size_flags_horizontal = W.EXPAND_FILL

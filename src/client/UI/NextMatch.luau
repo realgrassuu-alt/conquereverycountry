@@ -8,7 +8,13 @@
 -- "See results" closes it. Game admins and Rofront Staging can open it from the title's menu to try it
 -- (PauseMenu, "Next-match screen").
 --
--- API: NextMatch.new(ctx); open(map_name); close(); apply_layout(); signals solo, public, closed.
+-- (this fork: campaign, 2026-12-05) It first asks about the story Campaign (`ask_story`): "Play campaign"
+-- (signal `story`) or "Not now" (signal `later`, then the Solo / Online cards). The owner: "after they
+-- finish the first tutorial level it asks them whether they wanna play campaign and if they lose it asks
+-- them too". The first match ends either way (won or beaten), and the question comes both times.
+--
+-- API: NextMatch.new(ctx); open(map_name, over_results, ask_story); close(); apply_layout(); signals
+-- solo, public, story, later, closed.
 
 local UITheme = require("./UITheme")
 local W = require("./Widgets")
@@ -20,6 +26,9 @@ local NextMatch = W.class(W.Control)
 
 --- Seconds after the results screen opens.
 NextMatch.DELAY_S = 2.5
+--- The question's words (sentence case, short: a new player reads it on a phone).
+NextMatch.ASK_TITLE = "Play the campaign?"
+NextMatch.ASK_TEXT = "It's 2099 and every map on Earth went blank. Join Major Atlas and win the world back in 10 story missions."
 
 function NextMatch.new(c: any)
 	local self = setmetatable({}, NextMatch.__mt)
@@ -27,13 +36,16 @@ function NextMatch.new(c: any)
 	self.ctx = c
 	self.solo = Signal.new()
 	self.public = Signal.new()
+	self.story = Signal.new()
+	self.later = Signal.new()
 	self.closed = Signal.new()
 	self.is_open = false
+	self._asking = false
 	local T = UITheme
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:set_mouse_filter(W.MOUSE_STOP)
 	self:set_visible(false)
-	self._dim = W.ColorRect.new(T.rgba(0.01, 0.015, 0.05, 0.62))
+	self._dim = W.Shade.new(T.rgba(0.01, 0.015, 0.05, 0.62))
 	self._dim:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
 	self:add_child(self._dim)
 	self._panel = GlassPanel.new(24.0, 22.0, 18, true, 34)
@@ -42,16 +54,18 @@ function NextMatch.new(c: any)
 	local v = T.vbox(16)
 	self._panel:add_child(v)
 	local head = T.vbox(4)
-	self._title = T.label("NEXT MATCH", 26, 800, T.TEXT, 4)
+	self._title = T.label("Next match", 26, 800, T.TEXT, 1)
 	self._title.horizontal_alignment = W.ALIGN_CENTER
 	head:add_child(self._title)
 	self._sub = T.label("Pick your next war", 14, 500, T.TEXT_2)
 	self._sub.horizontal_alignment = W.ALIGN_CENTER
 	head:add_child(self._sub)
 	v:add_child(head)
+	self._head = head
 	local row = T.hbox(14)
 	row:set_alignment(W.ALIGN_CENTER)
 	v:add_child(row)
+	self._row = row
 	self._cards = {}
 	local function card(icon: string, heading: string, text: string, button: string, fire: any): any
 		local p = GlassPanel.new(18.0, 16.0, T.R_MD, true, 20)
@@ -88,8 +102,8 @@ function NextMatch.new(c: any)
 		table.insert(self._cards, { panel = p, text = l, button = b })
 		return l
 	end
-	self._solo_text = card("troops", "SOLO", "", "PLAY SOLO", self.solo)
-	card("users", "ONLINE", "Real players from around the world, up to 50 in a match.", "PLAY ONLINE", self.public)
+	self._solo_text = card("troops", "Solo", "", "Play solo", self.solo)
+	card("users", "Online", "Real players from around the world, up to 50 in a match.", "Play online", self.public)
 	self._back = T.button("See results", "GhostButton", "", 40.0)
 	self._back.size_flags_horizontal = W.SHRINK_CENTER
 	self._back:set_font_size(13)
@@ -97,13 +111,73 @@ function NextMatch.new(c: any)
 		self:close()
 	end)
 	v:add_child(self._back)
+
+	-- (this fork: campaign) the question that comes first: the Campaign's target in amber (as on the
+	-- home hub's Campaign button), the question, one line of story, "Play campaign" / "Not now"
+	local ask = T.vbox(14)
+	self._ask = ask
+	local ah = T.hbox(12)
+	ah:set_alignment(W.ALIGN_CENTER)
+	local disc = W.Panel.new()
+	disc:set_mouse_filter(W.MOUSE_IGNORE)
+	disc:set_min_size(Vector2.new(46, 46))
+	disc.size_flags_vertical = W.SHRINK_CENTER
+	disc:add_theme_stylebox_override("panel", T.flat(T.c(T.AMBER, 0.16), 23, T.c(T.AMBER, 0.55), 1))
+	local ic = T.icon_rect("target", 24.0, T.AMBER)
+	ic.size_flags_horizontal = W.SHRINK_CENTER
+	ic.size_flags_vertical = W.SHRINK_CENTER
+	disc:add_child(ic)
+	ah:add_child(disc)
+	self._ask_title = T.label(NextMatch.ASK_TITLE, 26, 800, T.TEXT, 1)
+	self._ask_title.size_flags_vertical = W.SHRINK_CENTER
+	ah:add_child(self._ask_title)
+	ask:add_child(ah)
+	self._ask_text = T.label(NextMatch.ASK_TEXT, 14, 500, T.TEXT_2)
+	self._ask_text:set_autowrap(true)
+	self._ask_text.horizontal_alignment = W.ALIGN_CENTER
+	ask:add_child(self._ask_text)
+	self._ask_yes = T.button("Play campaign", "PrimaryButton", "play", 56.0)
+	self._ask_yes.size_flags_horizontal = W.SHRINK_CENTER
+	self._ask_yes.pressed:Connect(function()
+		if self.is_open and self._asking then
+			self.story:Fire()
+		end
+	end)
+	ask:add_child(self._ask_yes)
+	self._ask_no = T.button("Not now", "GhostButton", "", 40.0)
+	self._ask_no.size_flags_horizontal = W.SHRINK_CENTER
+	self._ask_no:set_font_size(13)
+	self._ask_no.pressed:Connect(function()
+		if self.is_open and self._asking then
+			self:_show_ask(false)
+			self.later:Fire()
+		end
+	end)
+	ask:add_child(self._ask_no)
+	ask:set_visible(false)
+	v:add_child(ask)
 	return self
+end
+
+--- The question (on) or the Solo / Online cards (off).
+function NextMatch._show_ask(self, on: boolean)
+	self._asking = on
+	self._ask:set_visible(on)
+	self._head:set_visible(not on)
+	self._row:set_visible(not on)
+	self._back:set_visible(not on)
+	if self.is_open then
+		self:apply_layout()
+		UICtx.pop_in(self._panel, 0.0, 0.96, 0.25)
+	end
 end
 
 --- `map_name`: the map a solo match would be on; `over_results`: it stands over a results screen
 --- (its foot button goes back to it).
-function NextMatch.open(self, map_name: string?, over_results: boolean?)
+function NextMatch.open(self, map_name: string?, over_results: boolean?, ask_story: boolean?)
 	local ctx = self.ctx
+	self.is_open = false -- (the question is set up before the screen shows: no pop of its own)
+	self:_show_ask(ask_story == true)
 	self._back:set_text(if over_results == false then "Close" else "See results")
 	self._solo_text:set_text(
 		string.format(
@@ -149,6 +223,10 @@ function NextMatch.apply_layout(self)
 		cd.button:set_min_size(Vector2.new(0, if c then 48.0 else 56.0))
 	end
 	self._title:set_font_size(if c then 22 else 26)
+	self._ask_title:set_font_size(if c then 22 else 26)
+	self._ask_text:set_font_size(if c then 13 else 14)
+	self._ask_text:set_min_size(Vector2.new(if c then 300.0 else 420.0, if c then 54.0 else 40.0))
+	self._ask_yes:set_min_size(Vector2.new(if c then 240.0 else 280.0, if c then 48.0 else 56.0))
 	self._panel:reset_size()
 	local sz = self._panel:get_combined_minimum_size()
 	local area = ctx:clear_rect()

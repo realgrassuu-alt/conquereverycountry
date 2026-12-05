@@ -79,12 +79,12 @@ function GameOver.new(c: any)
 	self._center = UITheme.vbox(0)
 	self._center:set_alignment(W.ALIGN_CENTER)
 	self:add_child(self._center)
-	self._kicker = UITheme.label("MATCH COMPLETE", 14, 700, UITheme.TEXT_2, 6)
+	self._kicker = UITheme.label("Match complete", 14, 700, UITheme.TEXT_2, 1)
 	self._kicker:set_alignment(W.ALIGN_CENTER)
 	self._center:add_child(self._kicker)
-	local title = TitleScreen.GradientText.new("GAME OVER", 110, 900)
-	title.spacing = 10
-	title.shadow = { color = Color3.new(0, 0, 0), alpha = 0.5, offset_y = 6, outline = 12 }
+	local title = TitleScreen.GradientText.new("Game over", 110, 900)
+	title.spacing = 2 -- (this fork) sentence case, lightly tracked (upstream: 10, caps)
+	title.shadow = { color = Color3.new(0.0, 0.03, 0.05), alpha = 0.5, offset_y = 3, outline = 4 }
 	title.shine = 0.35
 	title.size_flags_horizontal = W.SHRINK_CENTER
 	self._title = title
@@ -152,9 +152,9 @@ function GameOver.new(c: any)
 	head:add_child(self._take_sw)
 	local hv = UITheme.vbox(0)
 	hv.size_flags_vertical = W.SHRINK_CENTER
-	self._take_kicker = UITheme.label("DON'T GIVE UP", 11, 800, UITheme.GOLD, 3)
+	self._take_kicker = UITheme.label("Don't give up", 11, 800, UITheme.GOLD, 1)
 	hv:add_child(self._take_kicker)
-	self._take_title = UITheme.label("TAKE OVER", 26, 900, UITheme.TEXT, 1)
+	self._take_title = UITheme.label("Take over", 26, 900, UITheme.TEXT, 1)
 	hv:add_child(self._take_title)
 	-- (phones: what you get as one line here instead of the chips)
 	self._take_line = UITheme.label("", 12, 700, UITheme.GOLD, 1)
@@ -170,7 +170,7 @@ function GameOver.new(c: any)
 	self._take_chips = chips
 	self._chip = {}
 	self._chip_panels = {}
-	for _, c in { { "land", "globe", "LAND", UITheme.AMBER }, { "troops", "troops", "TROOPS", UITheme.CYAN }, { "gold", "gold", "GOLD", UITheme.GOLD } } do
+	for _, c in { { "land", "globe", "Land", UITheme.AMBER }, { "troops", "troops", "Troops", UITheme.CYAN }, { "gold", "gold", "Gold", UITheme.GOLD } } do
 		local chip = W.Panel.new()
 		chip:set_mouse_filter(W.MOUSE_IGNORE)
 		chip.size_flags_horizontal = W.EXPAND_FILL
@@ -191,7 +191,7 @@ function GameOver.new(c: any)
 	end
 	tv:add_child(chips)
 	-- the button: TAKE OVER, and the price in a tag on its right
-	self._take_btn = UITheme.button("TAKE OVER", "PrimaryButton", "", 60.0)
+	self._take_btn = UITheme.button("Take over", "PrimaryButton", "", 60.0)
 	self._take_btn:set_font_size(20)
 	self._take_btn.pressed:Connect(function()
 		self.take_over:Fire()
@@ -221,7 +221,7 @@ function GameOver.new(c: any)
 	local price = Instance.new("TextLabel")
 	price.BackgroundTransparency = 1
 	price.AutomaticSize = Enum.AutomaticSize.X
-	price.FontFace = Font.fromId(12187365977, Enum.FontWeight.Heavy)
+	price.FontFace = UITheme.display(900)
 	price.TextColor3 = Color3.fromRGB(255, 226, 150)
 	price.LayoutOrder = 2
 	price.ZIndex = 41
@@ -300,7 +300,7 @@ function GameOver.new(c: any)
 	end)
 	self._stars_btn = sb
 	self._buttons:add_child(sb)
-	self._again = UITheme.button("PLAY AGAIN", "PrimaryButton", "play", 52.0)
+	self._again = UITheme.button("Play again", "PrimaryButton", "play", 52.0)
 	self._again:set_min_size(Vector2.new(200, 52))
 	self._again.pressed:Connect(function()
 		self.play_again:Fire()
@@ -475,6 +475,11 @@ end
 --- kind: "victory", "defeat", "eliminated" or "result" (the match ended while you were not in it).
 --- reason: Defs.OVER_* (ignored for "eliminated"). stats: {peak_share, max_troops, kills, duration_s}
 function GameOver.open(self, kind: string, winner: number, killer: number, stats: any, reason: number?)
+	-- (this fork: campaign) a story mission shows its own result (UI/CampaignRun sets `gate` while its
+	-- match runs): true = this screen stays shut
+	if type(self.gate) == "function" and self.gate(kind, winner, killer, stats, reason) == true then
+		return
+	end
 	local ctx = self.ctx
 	local s = ctx.state
 	local rsn = reason or -1
@@ -669,16 +674,16 @@ function GameOver._show_takeover(self)
 	elseif info.color ~= nil then
 		UITheme.set_swatch_color(self._take_sw, info.color)
 	end
-	self._take_title:set_text("TAKE OVER " .. string.upper(name))
+	self._take_title:set_text("Take over " .. name)
 	self._take_btn:set_disabled(info.busy == true)
 	local saved = info.saved > 0
-	self._take_kicker:set_text(if saved then "YOUR TAKEOVER IS SAVED" else "DON'T GIVE UP")
+	self._take_kicker:set_text(if saved then "Your takeover is saved" else "Don't give up")
 	self._take_sub:set_text(
 		if saved
 			then "Use it now: " .. name .. "'s land, army and gold become yours."
 			else name .. "'s land, army, gold and buildings become yours. Keep playing from where they stand."
 	)
-	self._take_btn:set_text(if info.busy then "…" elseif saved then "USE IT NOW" else "TAKE OVER")
+	self._take_btn:set_text(if info.busy then "..." elseif saved then "Use it now" else "Take over")
 	self._take_price.Text = tostring(info.price)
 	self._take_tag.Visible = not saved and not info.busy
 	self:_refresh_take_chips()
@@ -757,14 +762,14 @@ function GameOver._size_take(self)
 	self._take_tag_list.Padding = UDim.new(0, 5 * u)
 	self._take_rbx.Size = UDim2.fromOffset(th * 0.55, th * 0.55)
 	self._take_price.Size = UDim2.fromOffset(0, th)
-	self._take_price.TextSize = math.floor(th * 0.62)
+	self._take_price.TextSize = UITheme.raw_ts(math.floor(th * 0.62), self._take_price.FontFace)
 	self._take_corner.CornerRadius = UDim.new(0, 12 * u)
 	self._take:set_min_size(Vector2.new(w, 0))
 end
 
 function GameOver.set_building(self, on: boolean)
 	self._again:set_disabled(on)
-	self._again:set_text(if on then "DEPLOYING…" else "PLAY AGAIN")
+	self._again:set_text(if on then "Deploying..." else "Play again")
 end
 
 --- Fills the winner / leader pill for owner `id` (hidden when there is none, and on VICTORY).
@@ -846,7 +851,7 @@ function GameOver._copy(self, kind: string, winner: number, killer: number, reas
 	local gold_top = Color3.new(1.0, 0.97, 0.86)
 	local red_top = Color3.new(1.0, 0.85, 0.85)
 	local cyan_top = Color3.new(0.92, 0.97, 1.0)
-	local c = { kicker = "MATCH COMPLETE", title = "GAME OVER", sub = "", top = cyan_top, bottom = UITheme.CYAN }
+	local c = { kicker = "Match complete", title = "Game over", sub = "", top = cyan_top, bottom = UITheme.CYAN }
 	-- a team game: the team won, together
 	local wt = if s ~= nil then tonumber(s.winner_team) or 0 else 0
 	if kind ~= "eliminated" and wt ~= 0 and ctx.team_share ~= nil then
@@ -854,17 +859,17 @@ function GameOver._copy(self, kind: string, winner: number, killer: number, reas
 		local tname = ctx:team_label(wt)
 		local the = if string.sub(tname, 1, 5) == "Team " then tname else "The " .. tname
 		if reason == Defs.OVER_TIME then
-			c.kicker = "TIME LIMIT REACHED"
+			c.kicker = "Time limit reached"
 		end
 		if kind == "victory" then
-			c.title = "VICTORY"
+			c.title = "Victory"
 			c.top = gold_top
 			c.bottom = UITheme.GOLD
 			c.sub = if reason == Defs.OVER_TIME
 				then string.format("Time! Your team holds the most land with %s.", tshare)
 				else string.format("Your team won with %s of the land.", tshare)
 		else
-			c.title = if kind == "defeat" then "DEFEAT" else "MATCH OVER"
+			c.title = if kind == "defeat" then "Defeat" else "Match over"
 			c.top = if kind == "defeat" then red_top else cyan_top
 			c.bottom = if kind == "defeat" then UITheme.RED else UITheme.CYAN
 			c.sub = if reason == Defs.OVER_TIME
@@ -874,19 +879,19 @@ function GameOver._copy(self, kind: string, winner: number, killer: number, reas
 		return c
 	end
 	if kind == "eliminated" then
-		c.kicker = "YOUR NATION HAS FALLEN"
-		c.title = "ELIMINATED"
+		c.kicker = "Your nation has fallen"
+		c.title = "Eliminated"
 		c.top = red_top
 		c.bottom = UITheme.RED
 		c.sub = if s ~= nil and killer ~= 0
 			then string.format("Conquered by %s at %s.", s:owner_name(killer), UITheme.fmt_time(secs))
 			else string.format("Your last territory fell at %s.", UITheme.fmt_time(secs))
 	elseif kind == "victory" then
-		c.title = "VICTORY"
+		c.title = "Victory"
 		c.top = gold_top
 		c.bottom = UITheme.GOLD
 		if reason == Defs.OVER_TIME then
-			c.kicker = "TIME LIMIT REACHED"
+			c.kicker = "Time limit reached"
 			c.sub = string.format("Time! You hold the most land with %s.", wshare)
 		else
 			c.sub = string.format(
@@ -898,33 +903,33 @@ function GameOver._copy(self, kind: string, winner: number, killer: number, reas
 		c.top = red_top
 		c.bottom = UITheme.RED
 		if reason == Defs.OVER_TIME then
-			c.kicker = "TIME LIMIT REACHED"
-			c.title = "TIME'S UP"
+			c.kicker = "Time limit reached"
+			c.title = "Time's up"
 			c.sub = string.format("Time! %s holds the most land with %s.", wname, wshare)
 		elseif dominated then
-			c.title = "DEFEAT"
+			c.title = "Defeat"
 			c.sub = string.format("%s conquered the world (%s).", wname, wdom)
 		else
-			c.title = "DEFEAT"
+			c.title = "Defeat"
 			c.sub = string.format("%s won the war with %s of the land.", wname, wshare)
 		end
 	else
 		if reason == Defs.OVER_TIME then
-			c.kicker = "TIME LIMIT REACHED"
-			c.title = "TIME'S UP"
+			c.kicker = "Time limit reached"
+			c.title = "Time's up"
 			c.sub = string.format("Time! %s holds the most land with %s.", wname, wshare)
 		elseif reason == Defs.OVER_DOMINATION then
 			c.sub = if dominated
 				then string.format("%s conquered the world (%s).", wname, wdom)
 				else string.format("%s won the war with %s of the land.", wname, wshare)
 		elseif reason == Defs.OVER_DEFEATED then
-			c.title = "MATCH OVER"
+			c.title = "Match over"
 			c.sub = string.format("Every commander has fallen. %s leads with %s.", lname, lshare)
 		elseif reason == Defs.OVER_ABANDONED then
-			c.title = "MATCH OVER"
+			c.title = "Match over"
 			c.sub = string.format("Every commander left the match. %s leads with %s.", lname, lshare)
 		else
-			c.title = "MATCH OVER"
+			c.title = "Match over"
 			c.sub = string.format("%s leads with %s.", lname, lshare)
 		end
 	end
@@ -995,7 +1000,7 @@ function GameOver.apply_layout(self)
 		title_px = 40
 	end
 	self._title:set_px(title_px)
-	self._title.spacing = if compact then 6 else 10
+	self._title.spacing = if compact then 1 else 2
 	self._title:update_minimum_size()
 	self._sub:set_font_size(if compact then 14 else 18)
 	self._kicker:set_font_size(if compact then 11 else 14)

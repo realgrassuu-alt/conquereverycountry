@@ -7,7 +7,8 @@
 -- `mirror` compares every fake's GameState grid with the server Sim's.
 --   lobbies | fill <ffa|team> | free <ffa|team> <n> | noroom <secs> (Quick Play) | lobby <sec> | fake_join <name> | fake_spawn <name> | fake_expand <name> | fake_leave <name> |
 --   fake_drop <name> (disconnect) | timelimit <ticks from now> | stats | mirror | settings |
---   eliminate (the real player falls to the biggest AI nation: the takeover offer)
+--   eliminate (the real player falls to the biggest AI nation: the takeover offer) |
+--   cards now [moment] (the real player is dealt a war card offer at once)
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Protocol = require(ReplicatedStorage.Airfront.Net.Protocol)
 
@@ -342,6 +343,36 @@ function Diag.start(ServerMain: any)
 			return "no player"
 		elseif op == "fake_drop" then
 			server:peer_disconnected(fake(w[2] or "Bot"))
+		elseif op == "perf" then
+			-- (round 6, agent R) `perf`: the public match's Sim.step times in the server's current stats
+			-- window (not reset: ServerMain's own report keeps its window), the encode time, the match size
+			local sim = server:sim()
+			local st = server.stats
+			if sim == nil or st == nil then
+				return "no match"
+			end
+			local list = table.clone(st.step_ms)
+			table.sort(list)
+			local n = #list
+			local alive = 0
+			for id = 1, sim.owner_total do
+				if sim.o_alive[id] == 1 then
+					alive += 1
+				end
+			end
+			return ("tick %d cards=%s alive %d units %d | %d steps: avg %.2f p50 %.2f p99 %.2f max %.2f ms | encode avg %.2f ms | delta max %d B"):format(
+				sim.tick,
+				tostring(sim.cards_on),
+				alive,
+				#sim.unit_list,
+				st.steps,
+				if st.steps > 0 then st.step_ms_total / st.steps else 0,
+				list[math.max(1, math.floor(n * 0.5))] or 0,
+				list[math.max(1, math.floor(n * 0.99))] or 0,
+				st.step_ms_max,
+				if st.steps > 0 then st.encode_ms_total / st.steps else 0,
+				st.delta_bytes_max
+			)
 		elseif op == "timelimit" then
 			local sim = server:sim()
 			if sim == nil then
@@ -349,6 +380,59 @@ function Diag.start(ServerMain: any)
 			end
 			sim.time_limit_ticks = sim.tick + (tonumber(w[2]) or 100)
 			return "time limit at tick " .. sim.time_limit_ticks
+		elseif op == "cards" then
+			-- (round 5, agent M) `cards now [moment]`: the real player is dealt a war card offer at once
+			-- (public check: Core/SimCards.card_deal, that moment's odds)
+			local sim = server:sim()
+			if sim == nil or not sim.cards_on then
+				return "no match with war cards"
+			end
+			for peer, part in server._participants do
+				if not Diag.is_fake(peer) and part.owner ~= 0 then
+					local keys = sim:card_deal(part.owner, tonumber(w[3]))
+					return if keys ~= nil then "dealt " .. table.concat(keys, ",") else "not dealt (not alive / spawned?)"
+				end
+			end
+			return "no player"
+		elseif op == "stamp" or op == "mission" then
+			-- (this fork) `stamp FR DE ...`: stamp those countries in every player's Passport;
+			-- `mission <id> <stars>`: a won story mission (server/Progress)
+			local Progress = require(script.Parent.Parent.Progress)
+			local parts = {}
+			for _, pl in game:GetService("Players"):GetPlayers() do
+				if op == "stamp" then
+					local codes = table.move(w, 2, #w, 1, {})
+					local new = Progress.stamp(pl, codes)
+					table.insert(parts, ("%s new=%s"):format(pl.Name, table.concat(new, ",")))
+				else
+					local kept = Progress.mission(pl, { level = w[2], won = true, stars = tonumber(w[3]) or 1, minutes = 5 })
+					table.insert(parts, ("%s %s stars=%d"):format(pl.Name, tostring(w[2]), kept))
+				end
+			end
+			return table.concat(parts, " | ")
+		elseif op == "daily" then
+			-- (this fork) the daily challenges of every player (server/Progress, Data/Daily): `daily` (status),
+			-- `daily done <slot>`, `daily streak <n>` (yesterday was day n; 0 = none), `daily reset`,
+			-- `daily day +1|-1|0` (the server's day moves on / back / to the real one)
+			local Progress = require(script.Parent.Parent.Progress)
+			local sub = w[2] or "status"
+			if sub == "day" then
+				local a = w[3] or "+1"
+				if a == "0" then
+					Progress.day_offset = 0
+				else
+					Progress.day_offset += tonumber((string.gsub(a, "^%+", ""))) or 1
+				end
+				sub = "status"
+				for _, pl in game:GetService("Players"):GetPlayers() do
+					Progress.send(pl)
+				end
+			end
+			local parts = {}
+			for _, pl in game:GetService("Players"):GetPlayers() do
+				table.insert(parts, pl.Name .. " " .. Progress.daily_dev(pl, sub, w[3]))
+			end
+			return table.concat(parts, " | ")
 		elseif op == "settings" then
 			local SettingsStore = require(script.Parent.Parent.SettingsStore)
 			local HttpService = game:GetService("HttpService")

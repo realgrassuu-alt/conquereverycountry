@@ -4,13 +4,13 @@
 return {
 	--- 9 white glyphs of 64 x 64, a column per structure kind (Defs.S_*): City, Port, Factory, Defense
 	--- Post, SAM Launcher, Missile Silo, Artillery, Airfield, Railgun
-	icons = { id = "rbxassetid://133641248662839", cell = 64, cols = 9 },
+	icons = { id = "rbxassetid://140332984591553", cell = 64, cols = 9 },
 	--- structure plates: the same 9 columns x 2 rows (0 whole shape -> rim colour, 1 inset
 	--- shape -> fill colour), 112 px cells
-	shapes = { id = "rbxassetid://71160094597181", cell = 112, cols = 9 },
+	shapes = { id = "rbxassetid://97143578152811", cell = 112, cols = 9 },
 	--- `shapes` with its two rows in ONE image (the fill white to grey, the rim a darker grey: one
 	--- tint gives both), for a plate of one ImageLabel
-	shapes_one = { id = "rbxassetid://114493667084920", cell = 112, cols = 9 },
+	shapes_one = { id = "rbxassetid://77984630794095", cell = 112, cols = 9 },
 	--- per structure kind (index kind + 1): the plate's size (x StructureLayer.ICON_SIZE) and the share
 	--- of it the glyph spans (icon_fill / shape_scale of the plate)
 	shape_scale = { 1, 1, 1.12, 1.1, 1.15, 1.3, 1.2, 1.35, 1.25 },
@@ -18,29 +18,54 @@ return {
 	--- unit sprites 13 x 13, 12 columns (transport, trade, warship, atom, hydrogen, mirv, sam, shell,
 	--- warhead, train, carriage, carriage_loaded) x 2 rows:
 	--- 0 territory colour, 1 border colour
-	units = { id = "rbxassetid://109273810501791", cell = 13, cols = 12 },
+	units = { id = "rbxassetid://129788195226018", cell = 13, cols = 12 },
 	--- `units` with both rows in ONE image (territory pixels white, border pixels grey)
-	units_one = { id = "rbxassetid://110885235536298", cell = 13, cols = 12 },
+	units_one = { id = "rbxassetid://136596782906124", cell = 13, cols = 12 },
 	--- status icons, full colour, 256 px cells (pad 16), 3 columns: crown, traitor, disconnected,
 	--- alliance, allianceRequest, target, embargo, nukeRed, nukeWhite, allianceFaded, doomsdayClock,
 	--- verified
-	status = { id = "rbxassetid://96713612537356", cell = 256, cols = 3, pad = 16 },
+	status = { id = "rbxassetid://100249113919197", cell = 256, cols = 3, pad = 16 },
+	--- OURS (2026-12-03, not generated: tools/art/make_building_icons.py draws the art). The owner: "each
+	--- building has its own shape like barracks hexagon". Every structure kind's plate in its own shape
+	--- (City .. Airfield the old ones, Railgun a slanted slab, Barracks the hexagon, Bank a house front)
+	--- in ONE image: `cols` columns x 3 rows of `cell` px; kind k's plate (one image, tinted like
+	--- shapes_one) at column k % cols, row k // cols; row `glyph_row` the white glyphs (with shadow) of
+	--- the kinds `icons` lacks (`glyph_col`). Empty id = not uploaded yet: the old atlases draw kinds 0-8,
+	--- the Barracks borrows their hexagon (`borrow`: an old column), the Bank is a house of Roblox
+	--- frames; both carry their `stand_in` UiIcons glyph. Fill in the uploaded
+	--- assets/map_sprites/extra.png id (one line) and every plate switches to it.
+	extra = {
+		id = "rbxassetid://116013016991205", -- (uploaded 2026-12-04 with the owner's OK)
+		cell = 112,
+		cols = 6,
+		glyph_row = 2,
+		glyph_col = { [9] = 0, [10] = 1 },
+		-- the new kinds' plate size and glyph share (the old kinds keep shape_scale / icon_fill above)
+		shape_scale = { [9] = 1.25, [10] = 1.15 },
+		icon_fill = { [9] = 0.82, [10] = 0.8 },
+		borrow = { [9] = 8 },
+		stand_in = { [9] = "rbxassetid://102977994538778", [10] = "rbxassetid://135463927589603" },
+	},
 	--- white 128 px masks of the same glyphs for the interface (UITheme.icon names; they take the
 	--- place of Assets/UiIcons' and ArsenalArt.ui's for these keys)
 	ui = {
-		city = "rbxassetid://87231117419360",
-		port = "rbxassetid://95035713905738",
-		factory = "rbxassetid://133968282899567",
-		defense = "rbxassetid://105328690138999",
-		sam = "rbxassetid://121184602615632",
-		silo = "rbxassetid://93768208808207",
-		artillery = "rbxassetid://86334393988502",
-		airfield = "rbxassetid://135560915268137",
-		railgun = "rbxassetid://70667309006887",
-		warship = "rbxassetid://93540822426797",
-		atom = "rbxassetid://137002846499250",
-		hydrogen = "rbxassetid://71488611908523",
-		mirv = "rbxassetid://136042443998636",
-		boat = "rbxassetid://127144656838563",
+		-- OURS: barracks / bank are UiIcons.troops / UiIcons.gold until assets/map_sprites/ui/barracks.png
+		-- and bank.png are uploaded: put each one's id on its line
+		barracks = "rbxassetid://108268696749573", -- (our tent, uploaded 2026-12-04)
+		bank = "rbxassetid://125305092659613", -- (our bank front, uploaded 2026-12-04)
+		city = "rbxassetid://77620317814592",
+		port = "rbxassetid://120602791803906",
+		factory = "rbxassetid://79874631666754",
+		defense = "rbxassetid://88956944151036",
+		sam = "rbxassetid://112396948179150",
+		silo = "rbxassetid://121632472317404",
+		artillery = "rbxassetid://130051739845152",
+		airfield = "rbxassetid://84083130187676",
+		railgun = "rbxassetid://132764013161606",
+		warship = "rbxassetid://106720636791383",
+		atom = "rbxassetid://90399140421827",
+		hydrogen = "rbxassetid://90972564543405",
+		mirv = "rbxassetid://108947801340531",
+		boat = "rbxassetid://120457824074757",
 	},
 }

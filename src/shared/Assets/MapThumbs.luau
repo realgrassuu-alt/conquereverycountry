@@ -2,14 +2,14 @@
 -- Map thumbnails rendered from each map's own terrain data (its data module, in the in-game
 -- terrain palette), fit within 512 px. Keys = the registry's map ids.
 return {
-	africa = "rbxassetid://75475805071286",
-	asia = "rbxassetid://125565864168886",
-	europe = "rbxassetid://88867485196574",
-	mediterranean = "rbxassetid://135402980377600",
-	middleeast = "rbxassetid://81428661224953",
-	northamerica = "rbxassetid://124335844737055",
-	oceania = "rbxassetid://140489038995639",
-	southamerica = "rbxassetid://77554623776890",
-	unitedstates = "rbxassetid://136399319690560",
-	world = "rbxassetid://76456931670439",
+	africa = "rbxassetid://117037335756504",
+	asia = "rbxassetid://102676492340890",
+	europe = "rbxassetid://132299560289122",
+	mediterranean = "rbxassetid://86807055351922",
+	middleeast = "rbxassetid://91895106973717",
+	northamerica = "rbxassetid://108679749754838",
+	oceania = "rbxassetid://114858405576923",
+	southamerica = "rbxassetid://115540272718909",
+	unitedstates = "rbxassetid://97402450349741",
+	world = "rbxassetid://106216390829340",
 }

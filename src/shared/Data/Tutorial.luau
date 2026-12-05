@@ -30,7 +30,8 @@ Tutorial.DIFFICULTY = 0
 Tutorial.COUNTDOWN_TICKS = 10
 --- The Attack bar while the tutorial runs: it starts at the default and stops at RATIO_CAP (the
 --- player's saved setting could leave it at about 85%, which is too much; 2026-10-04).
-Tutorial.RATIO_CAP = 0.5
+--- OURS (2026-12-04): 1.0 = no cap. The owner: "let ppl do whatever they want".
+Tutorial.RATIO_CAP = 1.0
 --- Keeps players from going too low in troop count (2026-10-04): while the tutorial
 --- runs an order leaves at least TROOP_FLOOR of the army's cap at home (it is trimmed to what may go,
 --- and refused when nothing may). The floor holds from the first time the army reaches FLOOR_ARM of
@@ -45,6 +46,10 @@ Tutorial.RATIO_CAP = 0.5
 ---     of any step, and 110,302 of its 175,898 left with Skip (the week to 2026-10-26). Before the
 ---     first neighbour there is nobody to fear, and the Attack bar's cap (RATIO_CAP) still holds.
 Tutorial.TROOP_FLOOR = 0.25
+--- OURS (2026-12-04): the floors are OFF (this one and ROOKIE_FLOOR below). The owner, on the "Troops low.
+--- Let them grow back" tip and an order at 75% that sent only 1K (the rookie floor trimmed it): "remove this,
+--- let ppl do whatever they want". An order now sends what the Attack bar says. Set true to bring them back.
+Tutorial.FLOORS = false
 Tutorial.FLOOR_ARM = 0.35
 Tutorial.FLOOR_ARM_S = 10
 Tutorial.FLOOR_FROM = "attack"

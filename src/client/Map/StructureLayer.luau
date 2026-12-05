@@ -2,7 +2,8 @@
 -- Structure icons on the 2D map:
 --   * a plate per structure in its kind's shape (Assets/MapSprites: City squircle, Port disc, Factory
 --     cog, Defense Post shield, SAM Launcher dome, Missile Silo bullet, Artillery diamond, Airfield
---     runway, Railgun hexagon), fill = the owner's territory colour at HSV value x0.65, rim = the
+--     runway, Railgun hexagon; ours, Sprites.extra: Railgun a slanted slab, Barracks the hexagon, Bank
+--     a house front), fill = the owner's territory colour at HSV value x0.65, rim = the
 --     border colour (the territory colour for the local player) at value x0.1, a white glyph inside;
 --     under construction: grey fill 198 / rim 127;
 --   * size: ICON_SIZE * iconScale px, iconScale = DOT_SCALE (0.3, no glyph)
@@ -24,17 +25,36 @@
 -- (2026-10-26, phones' slow frames: a plate and its bar remember what they were last given and are
 -- written only what changed, read nothing back from Roblox; a structure's own event redraws that
 -- structure alone, where every SAM shot on the map used to redraw every plate.)
+-- (ours, 2026-12-03) Every kind has a plate shape of its own (the owner: "each building has its own
+-- shape like barracks hexagon"): Sprites.extra holds all 11 plates and the glyphs of the two kinds the
+-- old atlases lack, Barracks and Bank. Once that image is uploaded and has loaded every plate comes
+-- from it. Until then the old atlases draw kinds 0-8 as before, a Barracks borrows their hexagon and a
+-- Bank is a house built of Roblox frames (owner-coloured, the same dark rim, the same size as the
+-- other plates), each with the troops / gold icon as its glyph.
+-- (ours, perf round 6, 2026-12-04) The plates, and the bars in the moving ScreenGui, sit in frames
+-- placed at the map's origin (whole px), each at its place in map px: a pan moves those two frames and
+-- writes no plate (it wrote the place of every plate on the screen, every frame). A plate may sit 1 px
+-- from where it sat: two roundings, the frame's and its own.
 local RS = game:GetService("ReplicatedStorage")
 local Airfront = RS:WaitForChild("Airfront")
 local Rules = require(Airfront:WaitForChild("Core"):WaitForChild("Rules")) :: any
 local Sprites = require(Airfront:WaitForChild("Assets"):WaitForChild("MapSprites")) :: any
+local AtlasReady = require(script.Parent:WaitForChild("AtlasReady")) :: any
 --- Sprites.shapes_one is used once it is known to have loaded (an image still in moderation would leave
 --- every plate invisible).
 local ONE: any = Sprites.shapes_one
 local one_ready = false
 if ONE ~= nil then
-	(require(script.Parent:WaitForChild("AtlasReady")) :: any).watch(ONE.id, function()
+	AtlasReady.watch(ONE.id, function()
 		one_ready = true
+	end)
+end
+--- Sprites.extra (Barracks, Bank) likewise, once its id is filled in and the image loads.
+local EXTRA: any = Sprites.extra
+local extra_ready = false
+if EXTRA ~= nil and type(EXTRA.id) == "string" and EXTRA.id ~= "" then
+	AtlasReady.watch(EXTRA.id, function()
+		extra_ready = true
 	end)
 end
 
@@ -74,6 +94,28 @@ StructureLayer.BAR_COLORS = {
 StructureLayer.BAR_MIN_PX = 10
 local SHAPE_SCALE = StructureLayer.SHAPE_SCALE
 local ICON_FILL = StructureLayer.ICON_FILL
+if EXTRA ~= nil then
+	for kind, v in EXTRA.shape_scale do
+		SHAPE_SCALE[kind + 1] = v
+	end
+	for kind, v in EXTRA.icon_fill do
+		ICON_FILL[kind + 1] = v
+	end
+end
+--- (agent N, round 5) kinds drawn with another kind's plate and glyph, bigger: the Fortress (kind 11)
+--- wears the Defense Post's (kind 3) until it has art of its own.
+StructureLayer.LOOK_AS = { [11] = 3 }
+SHAPE_SCALE[12] = SHAPE_SCALE[12] or 1.5
+ICON_FILL[12] = ICON_FILL[12] or ICON_FILL[4] * 1.5 / SHAPE_SCALE[4]
+--- Before Sprites.extra has loaded: the stand-in glyphs' size against the real art's, and the Bank's
+--- house of frames (shares of the plate, centred like the art's house: a body HOUSE_W wide from the
+--- eaves at HOUSE_EAVE to HOUSE_BASE under a 45 degree roof; the rim HOUSE_RIM wide, like the art's
+--- RIM / shape scale).
+StructureLayer.STAND_IN_GLYPH = 0.92
+StructureLayer.HOUSE_W = 0.8
+StructureLayer.HOUSE_EAVE = -0.05
+StructureLayer.HOUSE_BASE = 0.42
+StructureLayer.HOUSE_RIM = 0.056
 
 type Plate = {
 	--- the plate: the whole shape (rim and fill in one image, or the rim alone under `fill`)
@@ -105,6 +147,10 @@ type Plate = {
 	fill_c: number,
 	--- the full pass that last saw it on screen
 	pass: number,
+	--- the Bank's house of frames before its art has loaded (made when one first needs it):
+	--- rim body, rim roof, body, roof
+	house: { Frame }?,
+	house_on: boolean,
 }
 
 local function value_scale(c: Color3, k: number): Color3
@@ -163,18 +209,31 @@ function StructureLayer.new(parent: Instance, view: any)
 	root.ZIndex = StructureLayer.Z
 	root.Parent = parent
 	self.root = root
+	--- (round 6) the plates' frame, at the map's origin (whole px)
+	local plates = Instance.new("Frame")
+	plates.Name = "Plates"
+	plates.BackgroundTransparency = 1
+	plates.BorderSizePixel = 0
+	plates.Size = UDim2.fromOffset(0, 0)
+	plates.ZIndex = StructureLayer.Z
+	plates.Parent = root
+	self._plate_root = plates
+	self._ox, self._oy = nil :: number?, nil :: number?
 	self.view = view
 	self._state = nil :: any
 	self._plates = {} :: { [number]: Plate }
 	self._pool = {} :: { Plate }
 	self._one_seen = false
+	self._extra_seen = false
 	-- The progress bars change every frame while something is built or reloads, and late games
 	-- always have some: they live in the map's moving ScreenGui (MapView.moving_overlay), so the
 	-- plates' own, some 2,500 objects by then, is left alone between camera moves.
+	-- (round 6: at the map's origin too, as the plates' frame)
 	local bars = Instance.new("Frame")
 	bars.Name = "StructureBars"
 	bars.BackgroundTransparency = 1
-	bars.Size = UDim2.fromScale(1, 1)
+	bars.BorderSizePixel = 0
+	bars.Size = UDim2.fromOffset(0, 0)
 	bars.ZIndex = StructureLayer.Z
 	bars.Parent = if view ~= nil and view.moving_overlay ~= nil then view.moving_overlay else root
 	self._bar_root = bars
@@ -252,7 +311,7 @@ function StructureLayer._acquire(self: any): Plate
 	f.AnchorPoint = Vector2.new(0.5, 0.5)
 	f.ZIndex = StructureLayer.Z
 	local glyph = image(f, "Glyph", Sprites.icons.id, StructureLayer.Z + 2)
-	f.Parent = self.root
+	f.Parent = self._plate_root
 	return {
 		frame = f,
 		fill = nil,
@@ -275,7 +334,60 @@ function StructureLayer._acquire(self: any): Plate
 		fill_h = -1,
 		fill_c = -1,
 		pass = -1,
+		house = nil,
+		house_on = false,
 	}
+end
+
+--- The Bank's house of frames on a plate (fill `fill`, rim `rim`), or off (`fill` nil). Four Frames:
+--- the whole house's body and roof (a square turned 45 degrees) in the rim colour, under the same two
+--- inset by HOUSE_RIM in the fill colour (so the two parts' seam never shows inside the house).
+local function set_house(p: Plate, fill: Color3?, rim: Color3?)
+	if fill == nil then
+		if p.house_on then
+			p.house_on = false
+			for _, f in p.house :: { Frame } do
+				f.Visible = false
+			end
+		end
+		return
+	end
+	local parts = p.house
+	if parts == nil then
+		local L = StructureLayer
+		local w, e, base, r = L.HOUSE_W, L.HOUSE_EAVE, L.HOUSE_BASE, L.HOUSE_RIM
+		local side = w / math.sqrt(2) -- the roof square's side: its diagonal is the body's width
+		local made = {}
+		for i = 1, 4 do
+			local rimp = i <= 2
+			local inset = if rimp then 0 else r
+			local f = Instance.new("Frame")
+			f.Name = if i % 2 == 1 then "HouseBody" else "HouseRoof"
+			f.BorderSizePixel = 0
+			f.AnchorPoint = Vector2.new(0.5, 0.5)
+			f.ZIndex = L.Z + (if rimp then 0 else 1)
+			if i % 2 == 1 then
+				-- the body: from the eaves (under the roof) to the base; the inset one's top where the
+				-- inset roof crosses its sides (no step at the eaves)
+				local top = e + inset * (math.sqrt(2) - 1)
+				f.Position = UDim2.fromScale(0.5, 0.5 + (top + base - inset) / 2)
+				f.Size = UDim2.fromScale(w - 2 * inset, base - inset - top)
+			else
+				f.Position = UDim2.fromScale(0.5, 0.5 + e)
+				f.Size = UDim2.fromScale(side - 2 * inset, side - 2 * inset)
+				f.Rotation = 45
+			end
+			f.Parent = p.frame
+			made[i] = f
+		end
+		p.house = made
+		parts = made
+	end
+	for i, f in parts :: { Frame } do
+		f.BackgroundColor3 = if i <= 2 then rim :: Color3 else fill
+		f.Visible = true
+	end
+	p.house_on = true
 end
 
 --- The level label of a plate, made on first use.
@@ -284,11 +396,12 @@ local function level_label(p: Plate): TextLabel
 	if level == nil then
 		local l = Instance.new("TextLabel")
 		l.Name = "Level"
+		l.AutoLocalize = false -- (ours: numbers only; Roblox's auto-translation looked at every new text, LocalizationService::attemptLocalization)
 		l.BackgroundTransparency = 1
 		l.AnchorPoint = Vector2.new(0.5, 1)
 		l.Position = UDim2.fromScale(0.5, 0.1)
 		l.Size = UDim2.fromScale(1, 0.6)
-		l.FontFace = Font.fromId(12187365977, Enum.FontWeight.Bold)
+		l.FontFace = Font.new("rbxasset://fonts/families/Roboto.json", Enum.FontWeight.Bold) -- (this fork) UITheme's body face
 		l.TextScaled = true
 		l.TextColor3 = Color3.new(1, 1, 1)
 		l.ZIndex = StructureLayer.Z + 3
@@ -318,18 +431,17 @@ end
 
 function StructureLayer._style(self: any, p: Plate, s: any, building: boolean)
 	local st = self._state
-	local k = s.kind
-	-- one image for the plate once it has loaded (see the header)
-	local one = one_ready
+	local k = StructureLayer.LOOK_AS[s.kind] or s.kind
+	-- 2: every plate from Sprites.extra (loaded); 1: the old plates in one image; 0: in two images
+	local mode = if extra_ready then 2 elseif one_ready then 1 else 0
 	-- (a number, not a string: built for every plate on screen at every camera move, and a phone pays
 	-- for the strings it made; 2026-10-12)
-	local key = (((k * 1024 + s.owner) * 2 + (if building then 1 else 0)) * 4096 + math.min(s.level or 1, 4095)) * 2
-		+ (if one then 1 else 0)
+	local key = (((k * 1024 + s.owner) * 2 + (if building then 1 else 0)) * 4096 + math.min(s.level or 1, 4095)) * 4
+		+ mode
 	if key == p.state_key then
 		return
 	end
 	p.state_key = key
-	local shapes, icons, col = Sprites.shapes, Sprites.icons, k
 	local fill_col, rim_col
 	if building then
 		fill_col, rim_col = StructureLayer.CONSTRUCT_FILL, StructureLayer.CONSTRUCT_BORDER
@@ -339,11 +451,68 @@ function StructureLayer._style(self: any, p: Plate, s: any, building: boolean)
 		local b = if s.owner == st.local_owner then c else border_color(c)
 		rim_col = value_scale(b, StructureLayer.BORDER_V)
 	end
-	local plate = p.frame
+	local plate, glyph = p.frame, p.glyph
+	-- the glyph spans ICON_FILL / SHAPE_SCALE of the plate
+	local g = ICON_FILL[k + 1] / SHAPE_SCALE[k + 1]
+	-- Barracks / Bank: their glyph's column in Sprites.extra (nil for the old kinds)
+	local gc = if EXTRA ~= nil then EXTRA.glyph_col[k] else nil
+	if mode == 2 then
+		-- every kind's plate and the new kinds' glyphs from Sprites.extra
+		set_house(p, nil)
+		if p.fill ~= nil then
+			p.fill.Visible = false
+		end
+		local cell, cols = EXTRA.cell, EXTRA.cols
+		plate.Image = EXTRA.id
+		plate.ImageRectSize = Vector2.new(cell, cell)
+		plate.ImageRectOffset = Vector2.new((k % cols) * cell, (k // cols) * cell)
+		plate.ImageColor3 = fill_col
+		if gc ~= nil then
+			glyph.Image = EXTRA.id
+			glyph.ImageRectSize = Vector2.new(cell, cell)
+			glyph.ImageRectOffset = Vector2.new(gc * cell, EXTRA.glyph_row * cell)
+		else
+			local ic = Sprites.icons.cell
+			glyph.Image = Sprites.icons.id
+			glyph.ImageRectSize = Vector2.new(ic, ic)
+			glyph.ImageRectOffset = Vector2.new(k * ic, 0)
+		end
+		glyph.Size = UDim2.fromScale(g, g)
+		StructureLayer._style_level(p, s)
+		return
+	end
+	local col = k
+	if gc ~= nil then
+		-- a Barracks or a Bank before their art: the stand-in glyph, on a borrowed plate or the house
+		glyph.Image = EXTRA.stand_in[k] or ""
+		glyph.ImageRectSize = Vector2.zero
+		glyph.ImageRectOffset = Vector2.zero
+		g *= StructureLayer.STAND_IN_GLYPH
+		glyph.Size = UDim2.fromScale(g, g)
+		local borrowed = EXTRA.borrow[k]
+		if borrowed == nil then
+			plate.Image = ""
+			if p.fill ~= nil then
+				p.fill.Visible = false
+			end
+			set_house(p, fill_col, rim_col)
+			StructureLayer._style_level(p, s)
+			return
+		end
+		col = borrowed
+	else
+		local ic = Sprites.icons.cell
+		glyph.Image = Sprites.icons.id
+		glyph.ImageRectOffset = Vector2.new(col * ic, 0)
+		glyph.ImageRectSize = Vector2.new(ic, ic)
+		glyph.Size = UDim2.fromScale(g, g)
+	end
+	set_house(p, nil)
+	local shapes = Sprites.shapes
 	local cell = shapes.cell
 	plate.ImageRectSize = Vector2.new(cell, cell)
 	plate.ImageRectOffset = Vector2.new(col * cell, 0)
-	if one then
+	if mode == 1 then
 		plate.Image = ONE.id
 		plate.ImageColor3 = fill_col
 		if p.fill ~= nil then
@@ -366,13 +535,11 @@ function StructureLayer._style(self: any, p: Plate, s: any, building: boolean)
 		f.ImageRectSize = Vector2.new(cell, cell)
 		f.ImageColor3 = fill_col
 	end
-	p.glyph.Image = icons.id
-	local ic = icons.cell
-	p.glyph.ImageRectOffset = Vector2.new(col * ic, 0)
-	p.glyph.ImageRectSize = Vector2.new(ic, ic)
-	-- the glyph spans ICON_FILL / SHAPE_SCALE of the plate
-	local g = ICON_FILL[k + 1] / SHAPE_SCALE[k + 1]
-	p.glyph.Size = UDim2.fromScale(g, g)
+	StructureLayer._style_level(p, s)
+end
+
+--- The level number over a plate (level 2 and up).
+function StructureLayer._style_level(p: Plate, s: any)
 	local lv = s.level or 1
 	if lv >= 2 then
 		local l = level_label(p)
@@ -477,8 +644,8 @@ function StructureLayer._bar(self: any, p: Plate, progress: number?, x: number, 
 	end
 end
 
---- One structure's plate at (x, y) (screen px), `size` px: style, size, position (written only when
---- they changed), its progress bar. Returns the progress (nil = no bar).
+--- One structure's plate at (x, y) (map px: in the plates' frame), `size` px: style, size, position
+--- (written only when they changed), its progress bar. Returns the progress (nil = no bar).
 function StructureLayer._place(
 	self: any,
 	p: Plate,
@@ -532,7 +699,10 @@ function StructureLayer._visit(
 				p = self:_acquire()
 				self._plates[sid] = p
 			end
-			local progress = self:_place(p :: Plate, s, rt, x, y, size, dots, ppt)
+			local W, sc = cam.W, cam.scale
+			local tile = s.tile
+			local progress =
+				self:_place(p :: Plate, s, rt, (tile % W + 0.5) * sc, (tile // W + 0.5) * sc, size, dots, ppt)
 			return progress ~= nil or (s.active_tick or 0) > rt
 		end
 	end
@@ -566,9 +736,10 @@ function StructureLayer.tick(self: any, _dt: number)
 	local dots = zoom <= StructureLayer.DOTS_ZOOM
 	local base = StructureLayer.ICON_SIZE * icon_scale
 	local ppt = cam.scale / k
-	-- (the one-image atlas arrived: every plate is styled again)
-	if one_ready ~= self._one_seen then
+	-- (the one-image atlas, or the Barracks / Bank atlas, arrived: every plate is styled again)
+	if one_ready ~= self._one_seen or extra_ready ~= self._extra_seen then
 		self._one_seen = one_ready
+		self._extra_seen = extra_ready
 		self._dirty = true
 	end
 	local anim = self._anim
@@ -602,11 +773,21 @@ function StructureLayer.tick(self: any, _dt: number)
 	local sc, cu, cv, W = cam.scale, cam.cu, cam.cv, cam.W
 	local vp = cam:viewport_size()
 	local vw, vh = vp.X, vp.Y
+	-- (round 6) the two frames at the map's origin; each plate at its place in map px
+	local ox, oy = ax - cu * sc, ay - cv * sc
+	local fx, fy = math.round(ox), math.round(oy)
+	if fx ~= self._ox or fy ~= self._oy then
+		self._ox, self._oy = fx, fy
+		local at = UDim2.fromOffset(fx, fy)
+		self._plate_root.Position = at
+		self._bar_root.Position = at
+	end
 	local plates = self._plates
 	for sid, s in st.structures do
 		local tile = s.tile
-		local x = ax + (tile % W + 0.5 - cu) * sc
-		local y = ay + (tile // W + 0.5 - cv) * sc
+		local mx = (tile % W + 0.5) * sc
+		local my = (tile // W + 0.5) * sc
+		local x, y = ox + mx, oy + my
 		local size = base * (SHAPE_SCALE[s.kind + 1] or 1.0)
 		if not (x >= -size and y >= -size and x <= vw + size and y <= vh + size) then
 			continue
@@ -617,7 +798,7 @@ function StructureLayer.tick(self: any, _dt: number)
 			plates[sid] = p
 		end
 		p.pass = pass
-		local progress = self:_place(p, s, rt, x, y, size, dots, ppt)
+		local progress = self:_place(p, s, rt, mx, my, size, dots, ppt)
 		if progress ~= nil or (s.active_tick or 0) > rt then
 			anim[sid] = true
 		end

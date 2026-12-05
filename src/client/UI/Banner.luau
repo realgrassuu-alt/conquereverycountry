@@ -65,14 +65,16 @@ function Banner.make(
 		if sm then 22 else (if not ctx.compact then 40 else 26),
 		900,
 		UITheme.lerp(col, UITheme.WHITE, 0.25),
-		if sm then 4 else (if not ctx.compact then 8 else 5)
+		-- (this fork) sentence case, set lightly tracked (upstream: wide-spaced caps)
+		if sm then 1 else (if not ctx.compact then 2 else 1)
 	)
 	t:set_alignment(W.ALIGN_CENTER)
 	t:set_shadow(UITheme.rgba(0, 0, 0, 0.5), 3, 6)
 	v:add_child(t)
 	if sub ~= "" and not sm then
-		local s = UITheme.label(sub, if not ctx.compact then 15 else 12, 600, UITheme.TEXT_2, 1)
+		local s = UITheme.label(sub, if not ctx.compact then 15 else 12, 600, UITheme.TEXT, 0)
 		s:set_alignment(W.ALIGN_CENTER)
+		s:set_shadow(UITheme.rgba(0, 0, 0, 0.6), 2, 4)
 		v:add_child(s)
 	end
 	b.title_label = t

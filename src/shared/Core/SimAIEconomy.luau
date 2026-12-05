@@ -12,6 +12,9 @@
 local Defs = require("./Defs")
 local Rules = require("./Rules")
 local SimColors = require("./SimColors")
+-- (ours: a local match's step is a Coop job spread over frames; the long scans below may stop at a
+-- Coop.check() and go on next frame. A no-op outside a job: the server, tests)
+local Coop = require("../Net/Coop")
 
 local readu8 = buffer.readu8
 local readi32 = buffer.readi32
@@ -25,6 +28,8 @@ local S_FACTORY = Defs.S_FACTORY
 local S_DEFENSE = Defs.S_DEFENSE
 local S_SAM = Defs.S_SAM
 local S_SILO = Defs.S_SILO
+local S_BARRACKS = Defs.S_BARRACKS
+local S_BANK = Defs.S_BANK
 local T_LAKE = Defs.T_LAKE
 
 local SimAIEconomy = {}
@@ -78,13 +83,27 @@ SimAIEconomy.SAM_PER_CITY = zt({ f32(0.15), f32(0.2), f32(0.25) }) -- PackedFloa
 SimAIEconomy.SILO_PER_CITY = 0.2
 SimAIEconomy.FIRST_SILO_PER_CITY = 0.4
 SimAIEconomy.MAX_SILOS = 3
--- Perceived cost increase per owned structure of the kind: city/port/factory/silo 1, SAM 0.3.
-SimAIEconomy.PERCEIVED_COST_STEP = zt({ 1.0, 1.0, 1.0, 0.0, f32(0.3), 1.0 }) -- PackedFloat32Array
+-- Perceived cost increase per owned structure of the kind: city/port/factory/silo 1, SAM 0.3
+-- (the Arsenal's 1, never built by the AI; ours: barracks and bank 1).
+SimAIEconomy.PERCEIVED_COST_STEP = zt({ 1.0, 1.0, 1.0, 0.0, f32(0.3), 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }) -- PackedFloat32Array
 -- Upgrade density: with more than one structure per 1500 full-size tiles a nation upgrades an
 -- existing structure of the chosen kind instead of placing a new one.
 SimAIEconomy.UPGRADE_DENSITY_FULL_TILES = 1500.0
+-- Ours (2026-12-03): Banks and Barracks, by city levels like the rest (index = difficulty Easy /
+-- Standard / Hard). Bank levels while < cities x BANK_PER_CITY (the first at the 7th / 5th / 4th
+-- city), at most BANK_MAX; Barracks levels while < cities x BARRACKS_PER_CITY (the first at the
+-- 9th / 7th / 5th city), at most BARRACKS_MAX, once the land grab is over (NATION_WAR_AGE: an army
+-- that refills faster is for wars). (2026-12-04 balance, the owner: "game is way too fast now":
+-- the AI builds NEITHER now (both MAX 0; the rule stays for a future change). Up to 3 Banks and
+-- 4 Barracks made AI-only Pangaea end 1-2 min sooner than upstream's; even one of each, or only
+-- one of the two, still ran 0.7-1.6 min fast over 81 seeds; none = upstream's pace, with a bot in
+-- the player's seat too. tools/balance/pace_batch.sh.)
+SimAIEconomy.BANK_PER_CITY = zt({ 0.15, 0.2, 0.25 })
+SimAIEconomy.BANK_MAX = 0
+SimAIEconomy.BARRACKS_PER_CITY = zt({ 0.12, 0.15, 0.2 })
+SimAIEconomy.BARRACKS_MAX = 0
 -- Build order after defense posts; a city when none of these is due or possible.
-SimAIEconomy.BUILD_ORDER = { S_PORT, S_FACTORY, S_SAM, S_SILO }
+SimAIEconomy.BUILD_ORDER = { S_PORT, S_FACTORY, S_BANK, S_BARRACKS, S_SAM, S_SILO }
 -- Crowded map: more nations than one per this many full-size land tiles.
 SimAIEconomy.CROWDED_FULL_TILES_PER_NATION = 7500.0
 -- A coastal nation's first structure is a port whatever the map's density.
@@ -129,6 +148,9 @@ local function body_tiles(map: any): { [number]: number }
 		local wb = map.water_body
 		local readu16 = buffer.readu16
 		for t = 0, map.N - 1 do
+			if t % 65536 == 0 then
+				Coop.check() -- (the whole map, once: 20 ms of a tick on the World map)
+			end
 			local b = readu16(wb, t * 2)
 			if b ~= 0 then
 				sizes[b] = (sizes[b] or 0) + 1
@@ -275,6 +297,14 @@ function SimAIEconomy.install(C)
 				and silos < Defs.trunc(cities * (if silos == 0 then E.FIRST_SILO_PER_CITY else E.SILO_PER_CITY))
 				and age > NUKE_AGE[d] - 900
 				and self.rank[id] <= E.SILO_TOP_RANK
+		elseif kind == S_BANK then
+			local banks = sim:struct_levels(id, S_BANK)
+			return banks < E.BANK_MAX and banks < Defs.trunc(cities * E.BANK_PER_CITY[d])
+		elseif kind == S_BARRACKS then
+			local barracks = sim:struct_levels(id, S_BARRACKS)
+			return barracks < E.BARRACKS_MAX
+				and barracks < Defs.trunc(cities * E.BARRACKS_PER_CITY[d])
+				and age > NATION_WAR_AGE
 		end
 		return false
 	end
@@ -492,6 +522,9 @@ function SimAIEconomy.install(C)
 		-- map's list is rarely ours): one pass, at most 4096 kept
 		local mine = {}
 		for k = 0, nct - 1 do
+			if k % 4096 == 4095 then
+				Coop.check()
+			end
 			local r = readi32(ct, k * 4)
 			if readi32(owner, r * 4) == id and water_ok(r) then
 				mine[#mine + 1] = r
@@ -501,6 +534,7 @@ function SimAIEconomy.install(C)
 			end
 		end
 		for i = 0, 35 do
+			Coop.check()
 			local c = -1
 			if i < 16 then
 				c = sim:find_site(id, S_PORT, anchor, math.ceil(30 * L), 1)

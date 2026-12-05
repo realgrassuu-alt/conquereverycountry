@@ -3,30 +3,49 @@
 -- structures' map plates and glyphs are in Assets/MapSprites with every other structure's).
 return {
 	ui = {
-		artillery = "rbxassetid://129962050975056",
-		airfield = "rbxassetid://93161184929593",
-		railgun = "rbxassetid://80259865103214",
-		mega = "rbxassetid://129076365242890",
-		scatter = "rbxassetid://73314694929508",
-		reinforce = "rbxassetid://80150583838975",
-		airstrike = "rbxassetid://97597884564003",
-		slug = "rbxassetid://74359376650198",
-		star = "rbxassetid://123717027950196",
-		lock = "rbxassetid://115477224449087",
-		reload = "rbxassetid://98646122722253",
-		arsenal = "rbxassetid://100317438832041",
+		artillery = "rbxassetid://80169801221454",
+		airfield = "rbxassetid://103835413260938",
+		railgun = "rbxassetid://125614311856669",
+		mega = "rbxassetid://84552338355120",
+		scatter = "rbxassetid://113333564038193",
+		reinforce = "rbxassetid://138825013438757",
+		airstrike = "rbxassetid://78740786252306",
+		slug = "rbxassetid://129576708193775",
+		star = "rbxassetid://73445859869180",
+		lock = "rbxassetid://92226197952708",
+		reload = "rbxassetid://121383148364652",
+		arsenal = "rbxassetid://87271611688793",
+		-- (round 5, agent N) the new units borrow an existing glyph until their own
+		-- (tools/art/make_arsenal_units.py -> assets/arsenal/ui/<key>.png) are uploaded: put each id here.
+		-- A re-run of make_arsenal_art.py drops these lines: add them back.
+		paratroopers = "rbxassetid://109608034178191", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
+		emp = "rbxassetid://130811575111444", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
+		orbital = "rbxassetid://129605163632437", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
+		fortress = "rbxassetid://94422070654087", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
+		commandos = "rbxassetid://84968933734286", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
+		eraser = "rbxassetid://134929902635420", -- OURS 2026-12-04 (tools/art/make_arsenal_units.py; make_arsenal_art.py drops this line: add it back)
 	},
 	--- the shop cards' item renders (Data/Arsenal item key -> image; models of military hardware
 	--- generated in Studio, photographed and cut out by tools/assets/make_arsenal_renders.py):
 	--- { id, w, h }
 	renders = {
-		airfield = { id = "rbxassetid://110223879206367", w = 384, h = 197 },
-		artillery = { id = "rbxassetid://88796850061327", w = 359, h = 384 },
-		mega = { id = "rbxassetid://103963261810830", w = 251, h = 384 },
-		railgun = { id = "rbxassetid://130681855347677", w = 274, h = 384 },
-		reinforce = { id = "rbxassetid://94188923858941", w = 384, h = 384 },
-		reload2x = { id = "rbxassetid://119833217146965", w = 357, h = 384 },
-		scatter = { id = "rbxassetid://114113709844408", w = 168, h = 384 },
-		stars2x = { id = "rbxassetid://114358812407533", w = 384, h = 345 },
+		airfield = { id = "rbxassetid://106238321930348", w = 384, h = 197 },
+		artillery = { id = "rbxassetid://86958653584700", w = 359, h = 384 },
+		mega = { id = "rbxassetid://134738091477723", w = 251, h = 384 },
+		railgun = { id = "rbxassetid://99393400889807", w = 274, h = 384 },
+		reinforce = { id = "rbxassetid://99488399839922", w = 384, h = 384 },
+		reload2x = { id = "rbxassetid://106884328662911", w = 357, h = 384 },
+		scatter = { id = "rbxassetid://124835023502899", w = 168, h = 384 },
+		stars2x = { id = "rbxassetid://138352833940865", w = 384, h = 345 },
+		-- OURS 2026-12-04 (tools/assets/make_arsenal_renders.py, uploaded by the lead; make_arsenal_art.py
+		-- --upload drops these lines and the six new `ui` ones: add them back)
+		card_luck = { id = "rbxassetid://134023774284400", w = 384, h = 372 },
+		card_extra = { id = "rbxassetid://101036338120045", w = 302, h = 384 },
+		paratroopers = { id = "rbxassetid://121715025719189", w = 331, h = 384 },
+		emp = { id = "rbxassetid://119501369308372", w = 233, h = 384 },
+		orbital = { id = "rbxassetid://87165740664539", w = 384, h = 307 },
+		fortress = { id = "rbxassetid://132268776622250", w = 377, h = 384 },
+		commandos = { id = "rbxassetid://88307862834420", w = 266, h = 384 },
+		eraser = { id = "rbxassetid://104170438525027", w = 172, h = 384 },
 	},
 }

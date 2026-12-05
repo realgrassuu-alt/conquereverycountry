@@ -36,10 +36,11 @@ local WHITE = Color3.new(1, 1, 1)
 local PINK = Color3.fromRGB(255, 186, 186)
 local RED = Color3.fromRGB(232, 46, 56)
 local ROBUX = "rbxasset://textures/ui/common/robux@3x.png"
-local FONT_H = Font.fromId(UITheme.FONT_ID, Enum.FontWeight.Heavy)
+local FONT_H = UITheme.display(900)
 
 local function new(class: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(class)
+	UITheme.raw_props(props) -- (this fork) display-face sizes
 	for k, v in props do
 		(i :: any)[k] = v
 	end
@@ -137,7 +138,7 @@ function StarterButton._build(self)
 		ZIndex = 4,
 	}, card)
 	text(card, {
-		Text = "STARTER PACK",
+		Text = "Starter pack",
 		TextSize = 17,
 		Position = UDim2.fromOffset(78, 7),
 		Size = UDim2.fromOffset(150, 20),
@@ -191,7 +192,8 @@ function StarterButton._build(self)
 		ZIndex = 5,
 	})
 	self._clock = text(card, {
-		Text = "ENDS IN 48:00:00",
+		AutoLocalize = false, -- (this fork, perf) a clock: a new text every second
+		Text = "Ends in 48:00:00",
 		TextSize = 12,
 		TextColor3 = Color3.fromRGB(255, 232, 220),
 		Position = UDim2.fromOffset(78, 56),
@@ -314,7 +316,8 @@ function StarterButton.refresh(self)
 end
 
 function StarterButton._process(self, dt: number)
-	if not self.visible then
+	-- (this fork, perf) nothing while the title it sits on is hidden (a match)
+	if not self:is_visible_in_tree() then
 		return
 	end
 	self._t += dt
@@ -325,7 +328,7 @@ function StarterButton._process(self, dt: number)
 			self:set_visible(false) -- (time's up: gone for good)
 			return
 		end
-		self._clock.Text = "ENDS IN " .. StarterOffer.clock(left)
+		self._clock.Text = "Ends in " .. StarterOffer.clock(left)
 	end
 	self._sticker.Rotation = 14 + math.sin(self._t * 2.6) * 4
 	self._art.Rotation = math.sin(self._t * 1.7) * 3

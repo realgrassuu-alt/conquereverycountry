@@ -207,15 +207,19 @@ function RatioSlider._redraw(self)
 	local ty = (self.size.Y - th) * 0.5
 	local cw = w / n
 	local _, at = UICtx.ratio_stop(ctx.ratio, ctx.ratio_max)
-	local radius = math.min(th * 0.5, 10.0)
+	-- (this fork) the console's small sharp corners
+	local radius = math.min(th * 0.5, UITheme.R_MD)
 	-- the row
 	set_rect(self._track, 0, ty, w, th)
 	self._track_corner.CornerRadius = UDim.new(0, math.floor(radius * s + 0.5))
-	self._track.BackgroundColor3 = Color3.new(1, 1, 1)
-	self:_part(self._track, "BackgroundTransparency", 0.07)
-	self:_part(self._track_stroke, "Transparency", 0.12)
+	-- (this fork) a dark inset strip with the console hairline
+	self._track.BackgroundColor3 = UITheme.RAISED_LO
+	self:_part(self._track, "BackgroundTransparency", 0.9)
+	self._track_stroke.Color = UITheme.color3(UITheme.EDGE)
+	self:_part(self._track_stroke, "Transparency", UITheme.alpha(UITheme.EDGE))
 	-- the thumb, on the stop in use (and a soft edge around it while it is held)
 	local inset = 2.0
+	radius = math.max(radius, inset + 1.0)
 	local x = (self._shown - 1) * cw + inset
 	local hot = self._drag
 	self._glow.Visible = hot
@@ -230,14 +234,14 @@ function RatioSlider._redraw(self)
 	self._thumb.BackgroundColor3 = if hot then UITheme.AMBER_HI else UITheme.AMBER
 	self:_part(self._thumb, "BackgroundTransparency", 1.0)
 	-- the stops
-	local ts = UITheme.text_size(self.font_size)
+	local ts = UITheme.text_size(self.font_size, "display")
 	local top = (ctx.ratio_max or 1.0) + 1e-6
 	for i, t in self._labels do
 		set_rect(t, (i - 1) * cw, ty, cw, th)
 		t.TextSize = ts
 		local on = i == at
 		local locked = stops[i] > top
-		t.FontFace = UITheme.font(if on then 800 else 700)
+		t.FontFace = UITheme.face_font(if on then 900 else 700, "display")
 		if on then
 			t.TextColor3 = UITheme.INK
 			self:_part(t, "TextTransparency", 1.0)

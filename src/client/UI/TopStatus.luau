@@ -60,9 +60,11 @@ function TopStatus.new(c: any)
 	tb:add_child(self._phase)
 	local tv = T.hbox(4)
 	self._clock = T.label("0:00", 20, 700)
+	self._clock:set_face("display")
 	self._clock.rolling = true
 	tv:add_child(self._clock)
 	self._limit = T.label("", 12, 600, T.TEXT_3)
+	self._limit:set_face("display")
 	self._limit.size_flags_vertical = W.SHRINK_END
 	tv:add_child(self._limit)
 	tb:add_child(tv)
@@ -70,7 +72,8 @@ function TopStatus.new(c: any)
 	local gic = T.icon_rect("defense", 11.0, T.GREEN)
 	gic.size_flags_vertical = W.SHRINK_CENTER
 	self._grace_row:add_child(gic)
-	self._grace = T.label("", 11, 700, T.GREEN, 1)
+	self._grace = T.label("", 11, 700, T.GREEN, 0)
+	self._grace:set_face("display")
 	self._grace.rolling = true
 	self._grace_row:add_child(self._grace)
 	self._grace_row:set_visible(false)
@@ -97,7 +100,7 @@ function TopStatus.new(c: any)
 	local who = T.hbox(6)
 	self._you_sw = T.swatch(T.AMBER, 9.0, 2)
 	who:add_child(self._you_sw)
-	self._you = T.label("You 0.0%", 12, 600, T.TEXT)
+	self._you = T.label("You 0.0%", 12, 700, T.TEXT)
 	who:add_child(self._you)
 	who:add_child(spacer())
 	self._lead_box = T.hbox(6)
@@ -106,7 +109,7 @@ function TopStatus.new(c: any)
 	self._lead_box:add_child(crown)
 	self._lead_sw = T.swatch(T.TEXT, 9.0, 2)
 	self._lead_box:add_child(self._lead_sw)
-	self._lead = T.label("", 12, 600, T.TEXT_2)
+	self._lead = T.label("", 12, 700, T.TEXT_2)
 	self._lead_box:add_child(self._lead)
 	who:add_child(self._lead_box)
 	sb:add_child(who)
@@ -134,6 +137,7 @@ function TopStatus._build_mini(self)
 	self._m_grace:set_visible(false)
 	self._mini:add_child(self._m_grace)
 	self._m_clock = T.label("0:00", 14, 700)
+	self._m_clock:set_face("display")
 	self._m_clock.rolling = true
 	self._m_clock.size_flags_vertical = W.SHRINK_CENTER
 	self._mini:add_child(self._m_clock)
@@ -244,33 +248,42 @@ function TopStatus._fix_widths(self)
 	local cs = if ctx.compact then 16 else 20
 	local ws = math.max(12, T.min_font_size)
 	local w_block =
-		math.max(T.text_width("SPAWN PHASE", small, 700) + 12.0, T.text_width("PROTECTED 8:88", small, 700) + 20.0)
+		math.max(T.text_width("Spawn phase", small, 700, 0, "display") + 12.0, T.text_width("Protected 8:88", small, 700, 0, "display") + 20.0)
 	T.fix_width(self._phase, w_block, W.ALIGN_LEFT, false)
 	T.fix_width(self._grace, w_block - 16.0)
-	local w_clock = T.text_width("8:88:88", cs, 700) + 2.0
+	local w_clock = T.text_width("8:88:88", cs, 700, 0, "display") + 2.0
 	T.fix_width(self._clock, w_clock)
-	T.fix_width(self._limit, math.max(w_block - w_clock - 4.0, T.text_width("/ 88:88", ws, 600) + 2.0))
+	T.fix_width(self._limit, math.max(w_block - w_clock - 4.0, T.text_width("/ 88:88", ws, 600, 0, "display") + 2.0))
 	self._phase.parent:set_min_size(Vector2.new(w_block, 0))
 	self._grace_row:set_min_size(Vector2.new(w_block, self._phase:get_combined_minimum_size().Y))
 	local bar_w = self._bar.custom_minimum_size.X
-	local w_you = T.text_width("You lead · 88.88%", ws, 600) + 2.0
+	local w_you = T.text_width("You lead  88.88%", ws, 700) + 2.0
 	T.fix_width(self._you, w_you, W.ALIGN_LEFT, false)
 	local lead_w = math.max(40.0, bar_w - w_you - 12.0 - 9.0 - 12.0 - 18.0)
 	T.fix_width(self._lead, lead_w, W.ALIGN_LEFT, false)
 	-- The Protected chip and the clock take turns in one slot of fixed width (the pill never resizes).
 	local slot = math.max(
-		T.text_width("88:88", 14, 700) + 2.0,
-		6.0 + 11.0 + 3.0 + T.text_width("8:88", 12, 700) + 2.0 + 6.0 + 2.0
+		T.text_width("88:88", 14, 700, 0, "display") + 2.0,
+		6.0 + 11.0 + 3.0 + T.text_width("8:88", 12, 700, 0, "display") + 2.0 + 6.0 + 2.0
 	)
 	T.fix_width(self._m_clock, slot, W.ALIGN_LEFT)
 	self._m_grace:set_min_width(slot)
-	T.fix_width(self._m_you, T.text_width("#888 · 88.88%", 13, 600) + 2.0, W.ALIGN_LEFT)
+	T.fix_width(self._m_you, T.text_width("#888  88.88%", 13, 600) + 2.0, W.ALIGN_LEFT)
 	T.fix_width(self._m_grace_l, T.text_width("8:88", 12, 700) + 2.0, W.ALIGN_LEFT)
 end
 
 function TopStatus.bottom_edge(self): number
 	local r = self.panel:get_rect()
 	return r.Max.Y
+end
+
+--- (this fork: campaign) The bar's gold goal line and the "GOAL 80%" caption beside it: a story
+--- mission's own goal while its match runs (UI/CampaignRun); nil puts the match's own back.
+function TopStatus.set_goal(self, share: number?)
+	local g = if type(share) == "number" then math.clamp(share, 0.0, 1.0) else UITheme.core("Rules").WIN_SHARE
+	self._bar.goal = g
+	self._goal:set_text(string.format("Goal %d%%", math.floor(g * 100 + 0.5)))
+	self._bar:queue_redraw()
 end
 
 --- Call on bind and on every phase change.
@@ -314,7 +327,7 @@ function TopStatus.refresh(self)
 	local now = ctx:render_tick()
 	local tr = Defs.TICK_RATE
 	if s.phase == Defs.PHASE_SPAWN then
-		self._phase:set_text("SPAWN PHASE")
+		self._phase:set_text("Spawn phase")
 		if self._phase_end_tick > 0 then
 			self._clock:set_text(T.fmt_time(math.ceil((self._phase_end_tick - now) / tr)))
 		else
@@ -326,7 +339,7 @@ function TopStatus.refresh(self)
 		if s.time_limit_ticks > 0 then
 			-- time_limit_ticks is the absolute tick at which the match ends.
 			local left = math.max(0, (s.time_limit_ticks - now) / tr)
-			self._phase:set_text("TIME LEFT")
+			self._phase:set_text("Time left")
 			self._clock:set_text(T.fmt_time(math.ceil(left)))
 			T.set_font_color(self._clock, if left < 120 then T.RED else T.TEXT)
 			local total = if ctx.play_start_tick >= 0
@@ -334,12 +347,12 @@ function TopStatus.refresh(self)
 				else ctx:match_limit_s()
 			self._limit:set_text("/ " .. T.fmt_time(math.floor(total + 0.5)))
 		else
-			self._phase:set_text("MATCH TIME")
+			self._phase:set_text("Match time")
 			self._clock:set_text(T.fmt_time(elapsed))
 			self._limit:set_text("")
 		end
 	else
-		self._phase:set_text("MATCH OVER")
+		self._phase:set_text("Match over")
 		self._limit:set_text("")
 		if self._over_secs == nil then
 			self._over_secs = ctx:match_seconds()
@@ -369,7 +382,7 @@ function TopStatus.refresh(self)
 	if ctx.compact and me ~= 0 and self.rank_provider ~= nil then
 		local rk = tonumber(self.rank_provider()) or 0
 		if rk > 0 then
-			self._you:set_text(string.format("#%d · %s", rk, T.fmt_pct(my_share)))
+			self._you:set_text(string.format("#%d  %s", rk, T.fmt_pct(my_share)))
 		end
 	end
 	self._bar.fill_color = mcol
@@ -383,7 +396,7 @@ function TopStatus.refresh(self)
 		if leader.id ~= me then
 			table.insert(self._bar.markers, { v = ctx:win_share(leader.id), color = T.owner_ui_color(leader.color) })
 		else
-			self._you:set_text((if ctx.compact then "#1 · " else "You lead · ") .. T.fmt_pct(my_share))
+			self._you:set_text((if ctx.compact then "#1  " else "You lead  ") .. T.fmt_pct(my_share))
 		end
 	else
 		self._lead_box:set_visible(false)
@@ -402,7 +415,7 @@ function TopStatus.refresh(self)
 		T.set_font_color(self._m_clock, self._clock.color)
 		T.set_swatch_color(self._m_sw, mcol)
 		self._m_sw:set_visible(me ~= 0)
-		local yt = string.gsub(self._you.text, "You lead · ", "#1 · ")
+		local yt = string.gsub(self._you.text, "You lead  ", "#1  ")
 		yt = string.gsub(yt, "You ", "")
 		self._m_you:set_text(yt)
 		-- While protected, the shield countdown takes the clock's place (the match is young).
@@ -445,8 +458,8 @@ function TopStatus._refresh_teams(self, me: number)
 	if mine ~= 0 then
 		self._you:set_text(
 			if ctx.compact
-				then string.format("#%d · %s", rank, T.fmt_pct(share))
-				elseif rank == 1 then "Your team leads · " .. T.fmt_pct(share)
+				then string.format("#%d  %s", rank, T.fmt_pct(share))
+				elseif rank == 1 then "Your team leads  " .. T.fmt_pct(share)
 				else string.format("%s %s", ctx:team_label(mine), T.fmt_pct(share))
 		)
 	end
@@ -471,7 +484,7 @@ function TopStatus._refresh_grace(self)
 	self._grace_row:set_visible(show)
 	self._phase:set_visible(not show)
 	if show then
-		self._grace:set_text("PROTECTED")
+		self._grace:set_text("Protected")
 	end
 end
 

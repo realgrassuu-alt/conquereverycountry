@@ -35,6 +35,12 @@
 --     header);
 --   * the pools keep a few spares and destroy the rest (POOL_SPARE): every object in this ScreenGui
 --     is gone over on each frame something moved, shown or not, and the pools had grown to 7,700.
+-- (ours, perf round 6, 2026-12-04) The sprites sit in a frame placed at the map's origin, each where it
+-- is in map px (map units x scale): a pan moves that frame alone, where it wrote every sprite on the
+-- screen (a sprite may sit 1 px from the old place: two roundings, the frame's and its own). A ship,
+-- a trade ship or a train whose whole route (path box) is off the screen is not even placed. The ship
+-- wakes' frame has a UIScale: within WAKE_STEP of the scale its bars were written at, a zoom scales the
+-- frame and writes no bar; once the zoom stops, they are written again at its scale (as before).
 local RS = game:GetService("ReplicatedStorage")
 local Airfront = RS:WaitForChild("Airfront")
 local Defs = require(Airfront:WaitForChild("Core"):WaitForChild("Defs")) :: any
@@ -82,6 +88,9 @@ UnitLayer.THROTTLE_3_S = 0.045
 --- Sprites, wake bars and trail dots kept hidden for reuse; the rest are destroyed.
 UnitLayer.POOL_SPARE = 48
 UnitLayer.Z = 14
+--- (round 6) A zoom within this factor of the scale the wake bars were written at only scales their
+--- frame (see the header).
+UnitLayer.WAKE_STEP = 1.15
 
 -- unit atlas columns
 local COL_TRANSPORT, COL_TRADE, COL_WARSHIP = 0, 1, 2
@@ -105,11 +114,17 @@ local NUKE_COL = {
 	[Defs.N_SHELL] = COL_SHELL,
 	[Defs.N_AIRSTRIKE] = COL_SAM,
 	[Defs.N_SLUG] = COL_SHELL,
+	-- (round 5, agent N) an EMP the bomb, an Eraser the hydrogen bomb, the orbital laser's charge a
+	-- shell coming straight down, paratroopers a transport
+	[Defs.N_EMP or 9] = COL_ATOM,
+	[Defs.N_ERASER or 10] = COL_HYDROGEN,
+	[Defs.N_ORBITAL or 11] = COL_SHELL,
+	[Defs.N_PARA or 12] = COL_TRANSPORT,
 }
 --- Munitions drawn without a trail and a target ring (a battery's shells: there are many).
 local NUKE_PLAIN = { [Defs.N_SHELL] = true }
 --- Munitions drawn bigger than the others.
-local NUKE_SCALE = { [Defs.N_MEGA] = 1.5, [Defs.N_SHELL] = 0.75, [Defs.N_SLUG] = 1.2 }
+local NUKE_SCALE = { [Defs.N_MEGA] = 1.5, [Defs.N_SHELL] = 0.75, [Defs.N_SLUG] = 1.2, [Defs.N_ERASER or 10] = 1.5, [Defs.N_ORBITAL or 11] = 1.3 }
 
 type Sprite = {
 	frame: ImageLabel,
@@ -155,11 +170,43 @@ function UnitLayer.new(parent: Instance, view: any)
 	--- uid -> the ship's path (to notice a new one), its smooth route (WakeRoute) and where the
 	--- ship is on it this frame (map tiles)
 	self._wakes = {} :: { [number]: { path: { number }, route: any, x: number, y: number } }
+	--- the wakes' frame (map px inside: tick), where it was last placed, and wake bars kept hidden for
+	--- reuse
+	local wakes = Instance.new("Frame")
+	wakes.Name = "Wakes"
+	wakes.BackgroundTransparency = 1
+	wakes.BorderSizePixel = 0
+	wakes.Size = UDim2.fromOffset(0, 0)
+	wakes.ZIndex = UnitLayer.Z - 1
+	wakes.Parent = root
+	self._wake_root = wakes
+	self._wake_ox, self._wake_oy = nil :: number?, nil :: number?
+	--- (round 6) the wakes' scale (this scale / `_wake_ref`, the scale their bars are written at)
+	local wscale = Instance.new("UIScale")
+	wscale.Parent = wakes
+	self._wake_scale = wscale
+	self._wake_sc = 1.0
+	self._wake_ref = -1.0
+	self._last_s = -1.0
+	--- (round 6) the sprites' frame at the map's origin (whole px), where it was last placed
+	local sprites = Instance.new("Frame")
+	sprites.Name = "Sprites"
+	sprites.BackgroundTransparency = 1
+	sprites.BorderSizePixel = 0
+	sprites.Size = UDim2.fromOffset(0, 0)
+	sprites.ZIndex = UnitLayer.Z
+	sprites.Parent = root
+	self._sprite_root = sprites
+	self._spr_ox, self._spr_oy = nil :: number?, nil :: number?
+	--- (round 6) path -> its box in map units { u0, v0, u1, v1 } (tile centres), made once per path
+	self._path_box = setmetatable({}, { __mode = "k" }) :: { [any]: { number } }
+	self._wake_free = {} :: { { [string]: any } }
 	self._rings = {} :: { [number]: Frame }
 	self._selected = -1
 	self._sel_ring = self:_ring(root, "Selected", UnitLayer.Z + 3)
-	--- uid -> screen pos this frame, of the units a press can pick (warships, transports)
-	self._screen = {} :: { [number]: Vector2 }
+	--- uid -> screen pos this frame (x, y), of the units a press can pick (warships, transports)
+	self._sx = {} :: { [number]: number }
+	self._sy = {} :: { [number]: number }
 	--- the throttle: the camera's version and the sprite size last frame, the unit sprites drawn then,
 	--- and when
 	self._cam_seen = -1
@@ -191,9 +238,13 @@ function UnitLayer.unbind(self: any)
 		b.shown = false
 		b.f.Visible = false
 	end
+	for _, w in self._wakes do
+		self:_drop_wake(w)
+	end
 	table.clear(self._wakes)
 	self._sel_ring.Visible = false
-	table.clear(self._screen)
+	table.clear(self._sx)
+	table.clear(self._sy)
 end
 
 function UnitLayer.destroy(self: any)
@@ -256,7 +307,7 @@ function UnitLayer._acquire(self: any): Sprite
 	else
 		rim = mask(fill, "Rim", 1, UnitLayer.Z + 1)
 	end
-	fill.Parent = self.root
+	fill.Parent = self._sprite_root
 	return { frame = fill, fill = fill, rim = rim, col = -1, owner = -1, px = -1, x = -1e9, y = -1e9 }
 end
 
@@ -272,6 +323,7 @@ function UnitLayer._release(self: any, s: Sprite)
 	table.insert(self._pool, s)
 end
 
+--- Sprite `key` at (x, y): map px (map units x scale) in the sprites' frame.
 function UnitLayer._sprite(
 	self: any,
 	key: number,
@@ -369,6 +421,82 @@ function UnitLayer._bar(self: any, x0: number, y0: number, x1: number, y1: numbe
 	end
 end
 
+--- Bar `j` of a ship's wake `w`, between two points in the wake frame's px (map units x scale), `ww`
+--- px thick: as _bar draws one; nothing for a segment of no length (as before: a ship at the very
+--- start of a leg).
+function UnitLayer._wake_bar(
+	self: any,
+	w: any,
+	j: number,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	ww: number,
+	col: Color3
+)
+	local b = w.bars[j]
+	if b == nil then
+		b = table.remove(self._wake_free)
+		if b == nil then
+			local f = Instance.new("Frame")
+			f.Name = "Wake"
+			f.AnchorPoint = Vector2.new(0.5, 0.5)
+			f.BorderSizePixel = 0
+			f.BackgroundTransparency = 1 - UnitLayer.TRAIL_ALPHA
+			f.ZIndex = UnitLayer.Z - 1
+			f.Visible = false
+			f.Parent = self._wake_root
+			b = { f = f, shown = false }
+		end
+		w.bars[j] = b
+	end
+	local f: Frame = b.f
+	if x0 == x1 and y0 == y1 then
+		if b.shown then
+			b.shown = false
+			f.Visible = false
+		end
+		return
+	end
+	if not b.shown then
+		b.shown = true
+		f.Visible = true
+	end
+	if b.col ~= col then
+		b.col = col
+		f.BackgroundColor3 = col
+	end
+	if b.x0 ~= x0 or b.y0 ~= y0 or b.x1 ~= x1 or b.y1 ~= y1 or b.w ~= ww then
+		b.x0, b.y0, b.x1, b.y1, b.w = x0, y0, x1, y1, ww
+		local dx, dy = x1 - x0, y1 - y0
+		local len = math.sqrt(dx * dx + dy * dy)
+		f.Position = UDim2.fromOffset((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+		f.Size = UDim2.fromOffset(math.max(len, ww), ww)
+		f.Rotation = if len > 0 then math.deg(math.atan2(dy, dx)) else 0
+	end
+end
+
+--- A wake that ended: its bars hidden, a few kept for the next ships, the rest destroyed.
+function UnitLayer._drop_wake(self: any, w: any)
+	local free = self._wake_free
+	for _, b in w.bars do
+		if #free >= UnitLayer.POOL_SPARE then
+			b.f:Destroy()
+		else
+			if b.shown then
+				b.shown = false
+				b.f.Visible = false
+			end
+			b.col = nil
+			b.x0, b.y0, b.x1, b.y1, b.w = nil, nil, nil, nil, nil
+			table.insert(free, b)
+		end
+	end
+	table.clear(w.bars)
+	w.used, w.fixed, w.on = 0, 0, false
+end
+
 --- A route's straight runs (Map/WakeRoute.runs).
 UnitLayer.wake_runs = WakeRoute.runs
 
@@ -444,6 +572,29 @@ end
 -- Frame
 -- ---------------------------------------------------------------------------------------------
 
+--- A path's box in map units (tile centres): { u0, v0, u1, v1 }.
+local function path_box(path: { number }, W: number): { number }
+	local u0, v0, u1, v1 = math.huge, math.huge, -math.huge, -math.huge
+	for i = 1, #path do
+		local t = path[i]
+		local x, y = t % W + 0.5, t // W + 0.5
+		if x < u0 then
+			u0 = x
+		end
+		if x > u1 then
+			u1 = x
+		end
+		if y < v0 then
+			v0 = y
+		end
+		if y > v1 then
+			v1 = y
+		end
+	end
+	return { u0, v0, u1, v1 }
+end
+UnitLayer.path_box = path_box
+
 function UnitLayer.tick(self: any, _dt: number)
 	local st = self._state
 	if st == nil then
@@ -454,7 +605,8 @@ function UnitLayer.tick(self: any, _dt: number)
 	local k = tonumber(st.map and st.map.k_lin) or Rules.K_LIN
 	local px = math.max(UnitLayer.MIN_PX, math.round(UnitLayer.UNIT_SIZE / k * cam.scale))
 	-- a still camera over a crowded map: not every frame (see the header)
-	local still = cam.version == self._cam_seen and px == self._px_seen and (cam._shake or 0) <= 0.01
+	local moved = cam.version ~= self._cam_seen
+	local still = not moved and px == self._px_seen and (cam._shake or 0) <= 0.01
 	self._cam_seen, self._px_seen = cam.version, px
 	local clock = FrameClock.now()
 	if still and self._drawn >= UnitLayer.THROTTLE_FROM then
@@ -474,16 +626,65 @@ function UnitLayer.tick(self: any, _dt: number)
 	table.clear(seen)
 	self._dots_used = 0
 	self._bars_used = 0
-	table.clear(self._screen)
+	local sxs, sys = self._sx, self._sy
+	table.clear(sxs)
+	table.clear(sys)
 	local cars_shown = cam.scale / k * UnitLayer.DEVICE_RATIO >= UnitLayer.CARS_MIN_ZOOM
 	local drawn = 0
-	-- transport ships' wakes (under the sprites)
+	-- transports' wakes (under the sprites): each ship's bars sit in the wake frame in map px (map
+	-- units x the wakes' scale), the frame placed where the map's origin is on the screen, so a pan moves
+	-- that frame alone; a bar is written when it is new, when it is the ship's own (the last, which grows
+	-- as it sails) or when the wakes' scale changed. A ship whose whole route is off the screen hides its
+	-- bars (and is not placed at all when it is off by a sprite's size).
+	-- (Until 2026-12-04 every bar was placed in screen px from one pool shared by all ships: each pan
+	-- wrote three properties a bar, and a ship starting a new leg shifted every later ship's bars by
+	-- one: the title screen's drifting camera rewrote every wake on every frame, ~4 ms of a PC's frame
+	-- there, a phone's whole budget. The picture is the same: the same bars, the same places.)
+	-- (round 6: a zoom wrote every bar again on every frame; now within WAKE_STEP of `_wake_ref` the
+	-- frame's UIScale follows the zoom, and the bars are written again when it leaves the step or the
+	-- zoom stops.)
 	local map = st.map
 	local W0 = map.W or Defs.W
-	local wake_w = math.max(UnitLayer.TRAIL_MIN_PX, cam.scale / k)
+	local s = cam.scale
+	local ref = self._wake_ref
+	local step = UnitLayer.WAKE_STEP
+	-- (a frame whose scale is the last one's: the zoom stopped, the bars are written at this scale)
+	if ref <= 0 or s == self._last_s or s > ref * step or s < ref / step then
+		ref = s
+	end
+	self._wake_ref = ref
+	self._last_s = s
+	local wsc = s / ref
+	if wsc ~= self._wake_sc then
+		self._wake_sc = wsc
+		self._wake_scale.Scale = wsc
+	end
+	-- (the bars' width in the frame's px; on the screen it is that x wsc: the same, unscaled, at rest)
+	local wake_w = math.max(UnitLayer.TRAIL_MIN_PX, ref / k)
+	local cull_w = math.max(UnitLayer.TRAIL_MIN_PX, s / k)
+	local ax, ay = cam:anchor()
+	local cu, cv = cam.cu, cam.cv
+	local vp = cam:viewport_size()
+	local vw, vh = vp.X, vp.Y
+	local wox, woy = ax - cu * s, ay - cv * s
+	if wox ~= self._wake_ox or woy ~= self._wake_oy then
+		self._wake_ox, self._wake_oy = wox, woy
+		self._wake_root.Position = UDim2.fromOffset(wox, woy)
+	end
+	-- the sprites' frame: at the map's origin, whole px
+	local sox, soy = math.round(wox), math.round(woy)
+	if sox ~= self._spr_ox or soy ~= self._spr_oy then
+		self._spr_ox, self._spr_oy = sox, soy
+		self._sprite_root.Position = UDim2.fromOffset(sox, soy)
+	end
+	-- the view in map units, grown by a sprite (what a unit off it cannot reach)
+	local mpx = px / s
+	local vu0, vv0 = cu - ax / s - mpx, cv - ay / s - mpx
+	local vu1, vv1 = cu + (vw - ax) / s + mpx, cv + (vh - ay) / s + mpx
 	for uid, w in self._wakes do
 		local u = st.units[uid]
 		if u == nil or u.path ~= w.path then
+			self:_drop_wake(w)
 			self._wakes[uid] = nil
 		end
 	end
@@ -500,32 +701,95 @@ function UnitLayer.tick(self: any, _dt: number)
 					return t >= 0 and t < N0 and buffer.readu16(wb, t * 2) ~= 0
 				end
 				else nil
-			w = { path = u.path, route = WakeRoute.build(u.path, W0, k, is_water), x = 0, y = 0 }
+			local route = WakeRoute.build(u.path, W0, k, is_water)
+			-- the route's box (map units): the ship is always on its route
+			local u0, v0, u1, v1 = math.huge, math.huge, -math.huge, -math.huge
+			local rxs, rys = route.xs, route.ys
+			for i = 1, route.n do
+				local rx, ry = rxs[i], rys[i]
+				u0, u1 = math.min(u0, rx), math.max(u1, rx)
+				v0, v1 = math.min(v0, ry), math.max(v1, ry)
+			end
+			w = {
+				path = u.path,
+				route = route,
+				x = 0,
+				y = 0,
+				bb = { u0, v0, u1, v1 },
+				bars = {},
+				--- bars 1 .. fixed join route points and are drawn at (s, ww, col) already
+				fixed = 0,
+				used = 0,
+				on = false,
+				--- (round 6) the whole route is off the screen by a sprite's size: x, y not worked out
+				far = true,
+				s = -1,
+				ww = -1,
+				col = nil,
+			}
 			self._wakes[uid] = w
+		end
+		local bb = w.bb
+		local far = bb[3] < vu0 or bb[4] < vv0 or bb[1] > vu1 or bb[2] > vv1
+		w.far = far
+		local off = far
+			or ax + (bb[3] - cu) * s < -cull_w
+			or ay + (bb[4] - cv) * s < -cull_w
+			or ax + (bb[1] - cu) * s > vw + cull_w
+			or ay + (bb[2] - cv) * s > vh + cull_w
+		if off then
+			if w.on then
+				w.on = false
+				w.fixed = 0
+				for j = 1, w.used do
+					local b = w.bars[j]
+					if b ~= nil and b.shown then
+						b.shown = false
+						b.f.Visible = false
+					end
+				end
+			end
+			if far then
+				continue
+			end
 		end
 		local route = w.route
 		local ux, uy, seg = WakeRoute.at(route, UnitLayer.path_done(u, rt))
 		w.x, w.y = ux, uy
-		local c = st:owner_color(u.owner)
-		local xs, ys = route.xs, route.ys
-		local sx0, sy0 = cam:map_to_screen(xs[1], ys[1])
-		for j = 1, seg do
-			local sx1, sy1
-			if j < seg then
-				sx1, sy1 = cam:map_to_screen(xs[j + 1], ys[j + 1])
-			else
-				sx1, sy1 = cam:map_to_screen(ux, uy)
-			end
-			local half = math.abs(sx1 - sx0) + math.abs(sy1 - sy0)
-			if half > 0 and cam:on_screen((sx0 + sx1) * 0.5, (sy0 + sy1) * 0.5, half * 0.5 + wake_w) then
-				self:_bar(sx0, sy0, sx1, sy1, wake_w, c)
-			end
-			sx0, sy0 = sx1, sy1
+		if off then
+			continue
 		end
+		w.on = true
+		local c = st:owner_color(u.owner)
+		if w.s ~= ref or w.ww ~= wake_w or w.col ~= c then
+			w.s, w.ww, w.col = ref, wake_w, c
+			w.fixed = 0
+		end
+		local xs, ys = route.xs, route.ys
+		if w.fixed > seg - 1 then
+			w.fixed = 0
+		end
+		for j = w.fixed + 1, seg - 1 do
+			self:_wake_bar(w, j, xs[j] * ref, ys[j] * ref, xs[j + 1] * ref, ys[j + 1] * ref, wake_w, c)
+		end
+		w.fixed = math.max(seg - 1, 0)
+		if seg >= 1 then
+			self:_wake_bar(w, seg, xs[seg] * ref, ys[seg] * ref, ux * ref, uy * ref, wake_w, c)
+		end
+		for j = seg + 1, w.used do
+			local b = w.bars[j]
+			if b ~= nil and b.shown then
+				b.shown = false
+				b.f.Visible = false
+			end
+		end
+		w.used = math.max(w.used, seg)
 	end
-	-- ships / trains
+	-- ships / trains (the camera's projection and MapCamera.on_screen written out: hundreds of units a
+	-- frame while the view moves, 2026-12-04); a sprite's place is in the sprites' frame (map px)
 	local U_TRUCK, U_TRANSPORT, U_WARSHIP = Defs.U_TRUCK, Defs.U_TRANSPORT, Defs.U_WARSHIP
 	local cars = UnitLayer.TRAIN_CARRIAGES
+	local boxes = self._path_box
 	for uid, u in st.units do
 		local kind = u.kind
 		local col = UNIT_COL[kind]
@@ -533,33 +797,50 @@ function UnitLayer.tick(self: any, _dt: number)
 			continue
 		end
 		local pick = kind == U_TRANSPORT or kind == U_WARSHIP
+		-- (round 6) a trade ship or a train whose whole path is off the screen: nothing to place
+		local path = u.path
+		if kind ~= U_TRANSPORT and kind ~= U_WARSHIP and #path >= 2 then
+			local bb = boxes[path]
+			if bb == nil then
+				bb = path_box(path, W0)
+				boxes[path] = bb
+			end
+			if bb[3] < vu0 or bb[4] < vv0 or bb[1] > vu1 or bb[2] > vv1 then
+				continue
+			end
+		end
 		if kind == U_TRUCK and cars_shown then
 			-- the cars behind the engine, back to front (the engine is drawn last, on top)
 			local done = UnitLayer.path_done(u, rt)
-			local step = UnitLayer.TRAIN_SPACING / k
+			local step_t = UnitLayer.TRAIN_SPACING / k
 			for j = cars + 1, 1, -1 do
-				local cx, cy = cam:map_to_screen(UnitLayer.path_uv(st, u, done - j * step))
-				if cam:on_screen(cx, cy, px) then
-					self:_sprite(uid * 16 + j, if j > cars then COL_TRAIN else COL_CARRIAGE, u.owner, cx, cy, px, seen)
+				local mu, mv = UnitLayer.path_uv(st, u, done - j * step_t)
+				local cx, cy = ax + (mu - cu) * s, ay + (mv - cv) * s
+				if cx >= -px and cy >= -px and cx <= vw + px and cy <= vh + px then
+					self:_sprite(uid * 16 + j, if j > cars then COL_TRAIN else COL_CARRIAGE, u.owner, mu * s, mv * s, px, seen)
 					drawn += 1
 				end
 			end
 		end
 		-- (a transport rides its smoothed route, at the head of its wake)
 		local wake = if kind == U_TRANSPORT then self._wakes[uid] else nil
-		local x, y
+		local mu, mv
 		if wake ~= nil then
-			x, y = cam:map_to_screen(wake.x, wake.y)
+			if wake.far then
+				continue
+			end
+			mu, mv = wake.x, wake.y
 		else
-			x, y = cam:map_to_screen(UnitLayer.unit_uv(st, u, rt))
+			mu, mv = UnitLayer.unit_uv(st, u, rt)
 		end
-		if not cam:on_screen(x, y, px) then
+		local x, y = ax + (mu - cu) * s, ay + (mv - cv) * s
+		if x < -px or y < -px or x > vw + px or y > vh + px then
 			continue
 		end
 		if pick then
-			self._screen[uid] = Vector2.new(x, y)
+			sxs[uid], sys[uid] = x, y
 		end
-		self:_sprite(uid * 16, col, u.owner, x, y, px, seen)
+		self:_sprite(uid * 16, col, u.owner, mu * s, mv * s, px, seen)
 		drawn += 1
 	end
 	self._drawn = drawn
@@ -572,9 +853,10 @@ function UnitLayer.tick(self: any, _dt: number)
 		local col = NUKE_COL[n.kind] or COL_ATOM
 		local npx = px * (NUKE_SCALE[n.kind] or 1)
 		if NUKE_PLAIN[n.kind] then
-			local sx0, sy0 = cam:map_to_screen(UnitLayer.nuke_uv(st, n, t))
+			local nu, nv = UnitLayer.nuke_uv(st, n, t)
+			local sx0, sy0 = cam:map_to_screen(nu, nv)
 			if cam:on_screen(sx0, sy0, npx) then
-				self:_sprite(uid * 16 + KEY_NUKE, col, n.owner, sx0, sy0, npx, seen)
+				self:_sprite(uid * 16 + KEY_NUKE, col, n.owner, nu * s, nv * s, npx, seen)
 			end
 			continue
 		end
@@ -588,7 +870,8 @@ function UnitLayer.tick(self: any, _dt: number)
 		local len = math.sqrt((dx - sx) ^ 2 + (dy - sy) ^ 2) * 1.4 + 1
 		local steps = math.clamp(math.floor(len * k / UnitLayer.TRAIL_STEP), 2, TrailBudget.MAX)
 		local thick = math.max(2, math.round(cam.scale * UnitLayer.TRAIL_WIDTH))
-		local x, y = cam:map_to_screen(UnitLayer.nuke_uv(st, n, t))
+		local nu, nv = UnitLayer.nuke_uv(st, n, t)
+		local x, y = cam:map_to_screen(nu, nv)
 		-- (the newest `trail_dots` points: the whole trail unless many munitions fly at once)
 		local newest = math.floor(steps * t)
 		local px0, py0 = nil, nil
@@ -605,7 +888,7 @@ function UnitLayer.tick(self: any, _dt: number)
 			px0, py0 = tx, ty
 		end
 		if cam:on_screen(x, y, npx) then
-			self:_sprite(uid * 16 + KEY_NUKE, col, n.owner, x, y, npx, seen)
+			self:_sprite(uid * 16 + KEY_NUKE, col, n.owner, nu * s, nv * s, npx, seen)
 		end
 		if n.kind == Defs.N_WARHEAD and not rings_for_warheads then
 			continue
@@ -655,14 +938,15 @@ function UnitLayer.tick(self: any, _dt: number)
 			continue
 		end
 		local t = math.clamp((rt - sh.fire_tick) / math.max(sh.impact_tick - sh.fire_tick, 1), 0, 1)
-		local ax, ay = centre(sh.from_tile, W)
+		local fx, fy = centre(sh.from_tile, W)
 		local bx, by = UnitLayer.unit_uv(st, target, sh.impact_tick)
-		local x, y = cam:map_to_screen(ax + (bx - ax) * t, ay + (by - ay) * t)
+		local mu, mv = fx + (bx - fx) * t, fy + (by - fy) * t
+		local x, y = cam:map_to_screen(mu, mv)
 		if cam:on_screen(x, y, px) then
 			local owner = if sh.shooter_kind == 0 and st.units[sh.shooter_id]
 				then st.units[sh.shooter_id].owner
 				else st:tile_owner(sh.from_tile)
-			self:_sprite(id * 16 + KEY_SHELL, COL_SHELL, owner, x, y, px, seen)
+			self:_sprite(id * 16 + KEY_SHELL, COL_SHELL, owner, mu * s, mv * s, px, seen)
 		end
 	end
 	-- SAM missiles: from the SAM to the nuke's position at the intercept
@@ -673,17 +957,18 @@ function UnitLayer.tick(self: any, _dt: number)
 			continue
 		end
 		local t = math.clamp((rt - m.fire_tick) / math.max(m.intercept_tick - m.fire_tick, 1), 0, 1)
-		local ax, ay = centre(sam.tile, W)
+		local fx, fy = centre(sam.tile, W)
 		local ti = math.clamp((m.intercept_tick - n.launch_tick) / math.max(n.flight_ticks, 1), 0, 1)
 		local bx, by = UnitLayer.nuke_uv(st, n, ti)
-		local x, y = cam:map_to_screen(ax + (bx - ax) * t, ay + (by - ay) * t)
+		local mu, mv = fx + (bx - fx) * t, fy + (by - fy) * t
+		local x, y = cam:map_to_screen(mu, mv)
 		if cam:on_screen(x, y, px) then
-			self:_sprite(nuke_uid * 16 + KEY_SAM, COL_SAM, sam.owner, x, y, px, seen)
+			self:_sprite(nuke_uid * 16 + KEY_SAM, COL_SAM, sam.owner, mu * s, mv * s, px, seen)
 		end
 	end
-	for key, s in self._sprites do
+	for key, sp in self._sprites do
 		if not seen[key] then
-			self:_release(s)
+			self:_release(sp)
 			self._sprites[key] = nil
 		end
 	end
@@ -709,11 +994,11 @@ function UnitLayer.tick(self: any, _dt: number)
 		end
 	end
 	-- selection ring
-	local sp = self._screen[self._selected]
-	if sp then
+	local selx = sxs[self._selected]
+	if selx ~= nil then
 		local ring = self._sel_ring
 		ring.Size = UDim2.fromOffset(px * 2, px * 2)
-		ring.Position = UDim2.fromOffset(math.round(sp.X), math.round(sp.Y))
+		ring.Position = UDim2.fromOffset(math.round(selx), math.round(sys[self._selected]))
 		ring.Visible = true
 	else
 		self._sel_ring.Visible = false
@@ -727,10 +1012,12 @@ function UnitLayer.unit_at_screen(self: any, pos: Vector2, radius_px: number): n
 		return -1
 	end
 	local best, best_d = -1, radius_px
-	for uid, p in self._screen do
+	local sys = self._sy
+	for uid, x in self._sx do
 		local u = st.units[uid]
 		if u and (u.kind == Defs.U_WARSHIP or u.kind == Defs.U_TRANSPORT) then
-			local d = (p - pos).Magnitude
+			local dx, dy = x - pos.X, sys[uid] - pos.Y
+			local d = math.sqrt(dx * dx + dy * dy)
 			if d <= best_d then
 				best, best_d = uid, d
 			end

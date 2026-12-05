@@ -494,7 +494,7 @@ end
 expect(has_ally and has_nuke, "radial: ally + nuke sub-ring on an enemy")
 local r2 = ctx.rules:radial_items(my_tile)
 print("    own radial:", ids_of(r2))
-expect(r2[1].id == "build" and #r2[1].sub == 7 and r2[#r2].id == "info", "radial: build ring (7) on own land")
+expect(r2[1].id == "build" and #r2[1].sub == 9 and r2[#r2].id == "info", "radial: build ring (9, with Barracks and Bank) on own land")
 inter:on_context(enemy_adj, Vector2.new(300, 300))
 expect(radial.is_open and radial.opened.title == "Poland", "on_context opens the radial with the owner's name")
 radial:close()

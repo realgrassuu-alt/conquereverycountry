@@ -92,7 +92,7 @@ do
 			and ne[8] == flight,
 		"NUKE uid, kind, owner, from, to, launch_tick, flight"
 	)
-	expect(near(sim.o_gold[A], 100000000 - 750000), "atom costs 750K")
+	expect(near(sim.o_gold[A], 100000000 - 750000), "atom costs 750K (upstream's; ours was 650K from 2026-12-03 to 2026-12-04)")
 	expect(
 		sim.nukes_launched == 1 and #silo.shots == 1 and sim:ready_missiles(silo, 90) == 0,
 		"silo reloading (level 1 = 1 missile)"
@@ -167,7 +167,11 @@ do
 		string.format("about half of the ring hit (%.2f)", ring_hit / ring)
 	)
 	expect(lost == in_all + ring_hit and sim.fallout_count == in_all + ring_hit, "lost tiles = fallout tiles")
-	expect(#sim.d_flags == in_all + ring_hit and sim.d_flags[1] % 256 == 1, "flags delta entries tile*256+flags")
+	-- (ours, 2026-12-05: fresh fallout is hot, F_FALLOUT + F_HOT = 3; Core/SimFallout)
+	expect(
+		#sim.d_flags == in_all + ring_hit and sim.d_flags[1] % 256 == Defs.F_FALLOUT + Defs.F_HOT,
+		"flags delta entries tile*256+flags"
+	)
 	local f = ((tiles_before - lost) / tiles_before) ^ 5
 	expect(near(sim.o_troops[B], troops_before * f, 1e-6), "bomb troop loss x((T-n)/T)^5")
 	expect(s_in.dead and not s_out.dead, "structures inside the outer radius destroyed")

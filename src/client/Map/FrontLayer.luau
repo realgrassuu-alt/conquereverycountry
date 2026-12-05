@@ -19,6 +19,7 @@ local Defs = require(Core:WaitForChild("Defs")) :: any
 local Rules = require(Core:WaitForChild("Rules")) :: any
 local NumberFormat = require(Core:WaitForChild("NumberFormat")) :: any
 local FrameClock = require(script.Parent:WaitForChild("FrameClock")) :: any
+local FrontScan = require(script.Parent:WaitForChild("FrontScan")) :: any
 
 local FrontLayer = {}
 FrontLayer.__index = FrontLayer
@@ -31,7 +32,9 @@ FrontLayer.MAX_CLUSTERS = 2
 FrontLayer.OUTGOING = Color3.fromRGB(0x3f, 0xa9, 0xf5)
 FrontLayer.INCOMING = Color3.fromRGB(0xf8, 0x71, 0x71)
 FrontLayer.TEXT_PX = 17
-FrontLayer.FONT = Font.fromId(12187365977, Enum.FontWeight.Bold)
+-- (this fork) the UI's body face, Roboto (UITheme.BODY_FAMILY; upstream: Rubik). Same size at the same
+-- TextSize, so the layout is unchanged.
+FrontLayer.FONT = Font.new("rbxasset://fonts/families/Roboto.json", Enum.FontWeight.Bold)
 FrontLayer.Z = 24
 
 type Slot = { cx: number, cy: number, sx: number, sy: number, dx: number, dy: number, t0: number }
@@ -90,57 +93,9 @@ function FrontLayer.set_borders(self: any, tracker: any)
 	self._borders = tracker
 end
 
---- Border tiles of the local player touching each owner in `wanted`, into `out`: owner -> { tile }
---- (its lists emptied first and kept; an owner with none has an empty list or none).
-local function fronts_by_owner(
-	st: any,
-	border: { [number]: boolean },
-	wanted: { [number]: boolean },
-	out: { [number]: { number } }
-)
-	for _, list in out do
-		table.clear(list)
-	end
-	local W = st.map.W or Defs.W
-	local N = st.map.N or (W * (st.map.H or Defs.H))
-	for t in border do
-		local x = t % W
-		local hit = 0
-		local o = 0
-		if x > 0 then
-			o = st:tile_owner(t - 1)
-			if wanted[o] then
-				hit = o
-			end
-		end
-		if hit == 0 and x < W - 1 then
-			o = st:tile_owner(t + 1)
-			if wanted[o] then
-				hit = o
-			end
-		end
-		if hit == 0 and t >= W then
-			o = st:tile_owner(t - W)
-			if wanted[o] then
-				hit = o
-			end
-		end
-		if hit == 0 and t + W < N then
-			o = st:tile_owner(t + W)
-			if wanted[o] then
-				hit = o
-			end
-		end
-		if hit ~= 0 then
-			local list = out[hit]
-			if list == nil then
-				list = {}
-				out[hit] = list
-			end
-			table.insert(list, t)
-		end
-	end
-end
+--- Border tiles of the local player touching each owner in `wanted` (Map/FrontScan: pure, timed by
+--- tools/perf/border_bench.luau).
+local fronts_by_owner = FrontScan.by_owner
 
 -- clusters()'s working tables, kept (it runs for each front every POLL_S): the tiles, those reached,
 -- one cluster's queue, the clusters found (records reused from c_pool) and the result
@@ -279,7 +234,7 @@ function FrontLayer._poll_fronts(self: any, now: number)
 		local k = tonumber(st.map.k_lin) or Rules.K_LIN
 		local W = st.map.W or Defs.W
 		local fronts = self._fronts
-		fronts_by_owner(st, tracker.border, wanted, fronts)
+		fronts_by_owner(st, tracker, wanted, fronts)
 		local snap = FrontLayer.SNAP_FULL / k
 		for ti = 1, todo_n do
 			local a = todo[ti]
@@ -341,6 +296,7 @@ local function label(self: any, n: number): Label
 	end
 	local l = Instance.new("TextLabel")
 	l.Name = "FrontTroops"
+	l.AutoLocalize = false -- (ours: numbers only; Roblox's auto-translation looked at every new text, LocalizationService::attemptLocalization)
 	l.BackgroundTransparency = 1
 	l.AnchorPoint = Vector2.new(0.5, 0.5)
 	l.AutomaticSize = Enum.AutomaticSize.XY

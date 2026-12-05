@@ -222,9 +222,9 @@ function Row._redraw(self)
 	end
 	local T = UITheme
 	if self.is_me then
-		self._sv:set(T.flat(T.c(T.AMBER, 0.12), 7, T.c(T.AMBER, 0.35), 1))
+		self._sv:set(T.flat(T.c(T.AMBER, 0.12), T.R_SM, T.c(T.AMBER, 0.45), 1))
 	elseif self._hover and not self.ctx.touch then
-		self._sv:set(T.flat(T.rgba(1, 1, 1, 0.07), 7))
+		self._sv:set(T.flat(T.FILL_2, T.R_SM))
 	elseif self._sv.style ~= nil then
 		self._sv:set(nil)
 	end
@@ -269,14 +269,14 @@ function Leaderboard.new(c: any)
 	hm:add_theme_constant_override("margin_right", 4)
 	hm:add_child(self._header)
 	self._header:add_child(T.icon_rect("leaderboard", 14.0, T.AMBER))
-	self._header:add_child(T.label("LEADERBOARD", 12, 800, T.TEXT, 2))
+	self._header:add_child(T.label("Leaderboard", 14, 700, T.TEXT, 0))
 	local sp = W.Control.new()
 	sp.size_flags_horizontal = W.EXPAND_FILL
 	sp:set_mouse_filter(W.MOUSE_IGNORE)
 	self._header:add_child(sp)
 	-- game admins only: show just the real players
 	self.humans_only = false
-	local hf = T.button("HUMANS", "ChipButton", "", 22.0)
+	local hf = T.button("Humans", "ChipButton", "", 22.0)
 	hf.toggle_mode = true
 	hf:set_font_size(10)
 	hf.pressed:Connect(function()
@@ -339,7 +339,7 @@ function Leaderboard.new(c: any)
 		table.insert(self._rows, r)
 		self._list:add_child(r)
 	end
-	self._pin_sep = T.label("···", 12, 700, T.TEXT_3)
+	self._pin_sep = T.label("...", 12, 700, T.TEXT_3)
 	self._pin_sep.horizontal_alignment = W.ALIGN_CENTER
 	self._list:add_child(self._pin_sep)
 	--- rows pinned below the top: yours, and (admins) real players; grown on demand
@@ -576,7 +576,7 @@ function Leaderboard._set_pill(self, my_rank: number, leader: any)
 	local s = ctx.state
 	local text = "Leaderboard"
 	if my_rank > 0 then
-		text = string.format("#%d  ·  %s", my_rank, T.fmt_pct(s:land_share(ctx:me())))
+		text = string.format("#%d   %s", my_rank, T.fmt_pct(s:land_share(ctx:me())))
 	elseif leader ~= nil then
 		local nm = leader.name
 		if utf8.len(nm) and (utf8.len(nm) :: number) > 10 then
@@ -603,6 +603,7 @@ function Leaderboard._refresh_teams(self)
 		if self._team_box ~= nil then
 			self._team_box:set_visible(false)
 		end
+		self._team_key = nil
 		return
 	end
 	if self._team_box == nil then
@@ -612,17 +613,38 @@ function Leaderboard._refresh_teams(self)
 	end
 	local box = self._team_box
 	box:set_visible(true)
-	for _, ch in ipairs(box:get_children()) do
-		box:remove_child(ch)
-		ch:queue_free()
-	end
 	local mine = if ctx:me() ~= 0 then s:team_of(ctx:me()) else 0
 	local teams = s:team_ranking()
 	local limit = if ctx.compact then 3 else Leaderboard.TEAM_ROWS
+	-- (round 6 perf, agent R) the rows are made again only when the teams shown, their order, names or
+	-- the player's team changed; else their numbers are set in place (a team game destroyed and made
+	-- every row, four widgets each, once a second)
+	local shown = {}
+	local key_parts = { tostring(mine), tostring(ctx.compact) }
 	for i, r in ipairs(teams) do
 		if i > limit and r.team ~= mine then
 			continue
 		end
+		table.insert(shown, r)
+		table.insert(key_parts, tostring(r.team) .. ":" .. tostring(ctx:team_label(r.team)))
+	end
+	local key = table.concat(key_parts, ",")
+	local rows = self._team_rows
+	if key == self._team_key and rows ~= nil and #rows == #shown then
+		for j, r in shown do
+			rows[j].n:set_text(tostring(r.members))
+			rows[j].sh:set_text(T.fmt_pct(ctx:team_share(r.team)))
+		end
+		return
+	end
+	self._team_key = key
+	rows = {}
+	self._team_rows = rows
+	for _, ch in ipairs(box:get_children()) do
+		box:remove_child(ch)
+		ch:queue_free()
+	end
+	for _, r in shown do
 		local row = T.hbox(6)
 		row:set_min_size(Vector2.new(0, 22))
 		local col = s:team_color(r.team)
@@ -642,6 +664,7 @@ function Leaderboard._refresh_teams(self)
 		sh.size_flags_vertical = W.SHRINK_CENTER
 		row:add_child(sh)
 		box:add_child(row)
+		table.insert(rows, { n = n, sh = sh })
 	end
 	local sep = T.hdivider()
 	box:add_child(sep)

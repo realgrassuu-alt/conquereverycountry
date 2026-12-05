@@ -40,6 +40,8 @@ function PartyPanel.new(c: any)
 	self.state = nil
 	self.on_action = nil
 	self._open = false
+	--- desktop: { right, bottom } px from those screen edges (this fork's home hub), nil = upstream's place
+	self.place = nil :: any
 	self._sent = {}
 	self:set_mouse_filter(W.MOUSE_IGNORE)
 	self:set_anchors_and_offsets_preset(W.PRESET_FULL_RECT)
@@ -54,7 +56,7 @@ function PartyPanel.new(c: any)
 	local ic = T.icon_rect("users", 18.0, T.CYAN)
 	ic.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(ic)
-	local title = T.label("PARTY", 14, 800, T.TEXT, 2)
+	local title = T.label("Party", 15, 800, T.TEXT, 0)
 	title.size_flags_horizontal = W.EXPAND_FILL
 	title.size_flags_vertical = W.SHRINK_CENTER
 	head:add_child(title)
@@ -71,7 +73,7 @@ function PartyPanel.new(c: any)
 	self._hint:set_min_size(Vector2.new(PartyPanel.WIDTH - 28, 0))
 	v:add_child(self._hint)
 	local btns = T.hbox(8)
-	self._invite_btn = T.button("INVITE", "GlassButton", "users", 36.0)
+	self._invite_btn = T.button("Invite", "GlassButton", "users", 36.0)
 	self._invite_btn:set_font_size(12)
 	self._invite_btn:add_theme_constant_override("icon_max_width", 14)
 	self._invite_btn.size_flags_horizontal = W.EXPAND_FILL
@@ -79,7 +81,7 @@ function PartyPanel.new(c: any)
 		self:open_list()
 	end)
 	btns:add_child(self._invite_btn)
-	self._leave_btn = T.button("LEAVE", "GhostButton", "exit", 36.0)
+	self._leave_btn = T.button("Leave", "GhostButton", "exit", 36.0)
 	self._leave_btn:set_font_size(12)
 	self._leave_btn:add_theme_constant_override("icon_max_width", 14)
 	self._leave_btn.pressed:Connect(function()
@@ -89,7 +91,7 @@ function PartyPanel.new(c: any)
 	v:add_child(btns)
 
 	-- phones: the button that opens / closes the panel
-	self._pill = T.button("PARTY", "GlassButton", "users", 40.0)
+	self._pill = T.button("Party", "GlassButton", "users", 40.0)
 	self._pill:set_font_size(12)
 	self._pill:add_theme_constant_override("icon_max_width", 16)
 	self._pill.pressed:Connect(function()
@@ -108,7 +110,7 @@ function PartyPanel.new(c: any)
 	local lic = T.icon_rect("users", 20.0, T.CYAN)
 	lic.size_flags_vertical = W.SHRINK_CENTER
 	lh:add_child(lic)
-	local lt = T.label("INVITE TO PARTY", 16, 800, T.TEXT, 2)
+	local lt = T.label("Invite to party", 16, 800, T.TEXT, 0.5)
 	lt.size_flags_horizontal = W.EXPAND_FILL
 	lt.size_flags_vertical = W.SHRINK_CENTER
 	lh:add_child(lt)
@@ -122,7 +124,7 @@ function PartyPanel.new(c: any)
 	end)
 	lh:add_child(close)
 	lv:add_child(lh)
-	self._roblox_btn = T.button("INVITE ROBLOX FRIENDS", "PrimaryButton", "users", 42.0)
+	self._roblox_btn = T.button("Invite Roblox friends", "PrimaryButton", "users", 42.0)
 	self._roblox_btn:set_font_size(13)
 	self._roblox_btn:add_theme_constant_override("icon_max_width", 16)
 	self._roblox_btn.pressed:Connect(function()
@@ -245,7 +247,7 @@ function PartyPanel.set_state(self, st: any)
 		who.clip_text = true
 		box:add_child(who)
 		local row = T.hbox(6)
-		local yes = T.button("JOIN", "PrimaryButton", "check", 32.0)
+		local yes = T.button("Join", "PrimaryButton", "check", 32.0)
 		yes:set_font_size(12)
 		yes:add_theme_constant_override("icon_max_width", 12)
 		yes.size_flags_horizontal = W.EXPAND_FILL
@@ -253,7 +255,7 @@ function PartyPanel.set_state(self, st: any)
 			self:_act("accept", inv.uid)
 		end)
 		row:add_child(yes)
-		local no = T.button("NO", "GhostButton", "close", 32.0)
+		local no = T.button("No", "GhostButton", "close", 32.0)
 		no:set_font_size(12)
 		no:add_theme_constant_override("icon_max_width", 10)
 		no.pressed:Connect(function()
@@ -274,7 +276,7 @@ function PartyPanel.set_state(self, st: any)
 			elseif leader then "You pick the match. Your party comes with you."
 			else "Your party leader picks the match."
 	)
-	self._pill:set_text(if n >= 2 then ("PARTY  %d"):format(n) elseif #self._invites:get_children() > 0 then "PARTY  •" else "PARTY")
+	self._pill:set_text(if n >= 2 then ("Party  %d"):format(n) elseif #self._invites:get_children() > 0 then "Party  *" else "Party")
 	if #self._invites:get_children() > 0 then
 		-- an invite to answer: phones open the panel
 		self._open = true
@@ -348,7 +350,7 @@ function PartyPanel._refresh_list(self)
 		nm:set_min_size(Vector2.new(150, 0))
 		row:add_child(nm)
 		local sent = self._sent[p.UserId] ~= nil and now - self._sent[p.UserId] < PartyPanel.SENT_S
-		local b = T.button(if sent then "SENT" else "INVITE", if sent then "GhostButton" else "GlassButton", "", 34.0)
+		local b = T.button(if sent then "Sent" else "Invite", if sent then "GhostButton" else "GlassButton", "", 34.0)
 		b:set_font_size(12)
 		b:set_min_size(Vector2.new(84, 34))
 		b:set_disabled(sent)
@@ -432,13 +434,24 @@ function PartyPanel.apply_layout(self)
 		p.offset_left, p.offset_right = x, x
 		p.offset_top, p.offset_bottom = y + 46, y + 46
 	else
-		-- desktop: on the left, halfway down
 		p:set_visible(true)
-		p.anchor_left, p.anchor_right, p.anchor_top, p.anchor_bottom = 0, 0, 0.5, 0.5
-		p.grow_horizontal = W.GROW_END
-		p.grow_vertical = W.GROW_BOTH
-		p.offset_left, p.offset_right = x + 4.0, x + 4.0
-		p.offset_top, p.offset_bottom = 0, 0
+		local place = self.place
+		if place ~= nil then
+			-- this fork's home hub (TitleScreen.apply_layout sets `place`): on the right edge, its bottom
+			-- level with the play block's
+			p.anchor_left, p.anchor_right, p.anchor_top, p.anchor_bottom = 1, 1, 1, 1
+			p.grow_horizontal = W.GROW_BEGIN
+			p.grow_vertical = W.GROW_BEGIN
+			p.offset_left, p.offset_right = -place.right, -place.right
+			p.offset_top, p.offset_bottom = -place.bottom, -place.bottom
+		else
+			-- desktop (upstream): on the left, halfway down
+			p.anchor_left, p.anchor_right, p.anchor_top, p.anchor_bottom = 0, 0, 0.5, 0.5
+			p.grow_horizontal = W.GROW_END
+			p.grow_vertical = W.GROW_BOTH
+			p.offset_left, p.offset_right = x + 4.0, x + 4.0
+			p.offset_top, p.offset_bottom = 0, 0
+		end
 	end
 	p:reset_size()
 	-- the invite list: under the top bar row (its buttons draw above our layer), growing down, its rows

@@ -1,0 +1,9 @@
+{
+  "_note": "Upload audit of the staged pictures (no text, letters, numbers, URLs, logos, blood), looked at one by one on the contact sheets (build/release/sheets) on 2026-12-03. A staged file not listed here passed. FAIL = must be re-made before it is uploaded; CHECK = the owner decides.",
+  "UiIcons__github.png": "FAIL: the GitHub logo (a logo). Re-make as a plain code / book icon, or show no icon beside the repo name",
+  "UiIcons__hydrogen.png": "FAIL: a letter H on the cloud. Re-make without the letter (e.g. a double mushroom cloud)",
+  "UiIcons__info.png": "CHECK: a lowercase i glyph (a letter); a plain circle-dot info mark is safer",
+  "UiIcons__help.png": "CHECK: a question mark (punctuation, not a letter: likely fine)",
+  "UiIcons__hud_help.png": "CHECK: a question mark (punctuation, not a letter: likely fine)",
+  "MapSprites__status.png": "CHECK: the blue scalloped tick badge looks like a verified badge; the clock has no numbers"
+}

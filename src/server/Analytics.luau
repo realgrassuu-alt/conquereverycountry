@@ -47,6 +47,12 @@
 --       kept the event with the field empty. An empty cause on 2026-10-09 is one of those.)
 --     Slow Frames Memory (value: the client's memory, MB; CustomField02 = the same cause,
 --       CustomField03 = Under 1 GB / 1-2 GB / 2-3 GB / 3-4 GB / 4+ GB): with every Slow Frames.
+--     (this fork) Campaign Opened / Mission Start / Mission Lost / Mission Quit / Scene Done / Scene
+--       Skipped / Ending (the client's "campaign" report, Analytics.CAMPAIGN; detail: mission, scene or
+--       ending id) · Campaign Mission Won / Campaign Mission Improved (the server, when server/Progress
+--       stores a mission's stars; value: its stars, detail: mission id) · Passport Stamps (the server;
+--       value: new stamps, detail: the album's size band) · Daily Done / Daily Claimed / Daily Streak
+--       (the server, Analytics.daily: the daily challenges and the login streak)
 --   Mode: Solo Easy / Solo Medium / Solo Hard / Public. Experience: the player's matches before this
 --   one ("1st match", "2nd-5th match", "6th+ match"; kept in the saved settings' "stats" section).
 --   Results: Won · Lost (alive when someone else won) · Eliminated · Left (back to the title) ·
@@ -419,7 +425,7 @@ end
 --- "general" ("opened" (where) / "clicked" / "prompt_done": the client; "subscribed": the server) ·
 --- "flag_shop" ("opened" / "clicked" <key> / "clicked_pack" <set>: the client; "bought" <key> <Robux
 --- spent> / "bought_pack" <set> <Robux spent>: the server) · "next_match" ("shown" / "solo" / "public" /
---- "back", from "first" | "preview": the client, UI/NextMatch).
+--- "back" / "story" / "later", from "first" | "preview": the client, UI/NextMatch).
 function Analytics.report(player: any, kind: any, a: any, b: any, c: any)
 	if type(kind) ~= "string" then
 		return
@@ -612,6 +618,8 @@ function Analytics.report(player: any, kind: any, a: any, b: any, c: any)
 			elseif a == "solo" then "Solo"
 			elseif a == "public" then "Online"
 			elseif a == "back" then "Results"
+			elseif a == "story" then "Campaign" -- (this fork: the question that comes first)
+			elseif a == "later" then "Not now"
 			else nil
 		if what ~= nil and b == "first" then
 			custom(player, "Next Match", 1, m, what)
@@ -690,7 +698,74 @@ function Analytics.report(player: any, kind: any, a: any, b: any, c: any)
 		if n ~= nil and n == n then
 			custom(player, "Stars Earned", math.clamp(math.floor(n), 0, 1000000), if m ~= nil then m else nil)
 		end
+	elseif kind == "campaign" then
+		-- (this fork; the client) the story: a = Analytics.CAMPAIGN's key, b = the mission / scene / ending
+		-- id (detail). "Campaign <action>" custom events; a mission's win is logged by the server itself
+		-- (Analytics.mission, from server/Progress).
+		local action = if type(a) == "string" then Analytics.CAMPAIGN[a] else nil
+		if action == nil then
+			return
+		end
+		local detail = if type(b) == "string" and #b <= 24 and string.match(b, "^[%w_%.]+$") then b else nil
+		custom(player, "Campaign " .. action, 1, if open then m else nil, detail)
 	end
+end
+
+--- (this fork) The story's client events (Analytics.report "campaign", a = key): what the dashboard
+--- calls them. Detail (b): the mission id ("m01"), the scene id ("prologue", "m03.intro") or the ending.
+Analytics.CAMPAIGN = {
+	opened = "Opened", -- the Campaign window opened (b: nil)
+	mission_start = "Mission Start", -- PLAY in a mission's window (b: mission id)
+	mission_lost = "Mission Lost", -- a mission's loss panel (b: mission id)
+	mission_quit = "Mission Quit", -- left a mission before its end (b: mission id)
+	scene_done = "Scene Done", -- a story scene played to its end (b: scene id)
+	scene_skip = "Scene Skipped", -- Skip pressed in a scene (b: scene id)
+	ending = "Ending", -- the epilogue's choice (b: "ending_good" | "ending_bad", the ending's scene id)
+}
+
+--- (this fork; the server, server/Progress) A story mission's result was stored: value = its stars now,
+--- detail = the mission id; "Campaign Mission Won" the first time it has a star, "Campaign Mission
+--- Improved" for more stars later.
+function Analytics.mission(player: any, level: string, stars: number, before: number)
+	if type(level) ~= "string" or #level > 24 then
+		return
+	end
+	local e = entries[player]
+	local m = if e ~= nil then e.match else nil
+	custom(
+		player,
+		if (tonumber(before) or 0) < 1 then "Campaign Mission Won" else "Campaign Mission Improved",
+		math.clamp(math.floor(tonumber(stars) or 0), 0, 3),
+		m,
+		level
+	)
+end
+
+--- (this fork; the server) New Passport stamps were stored: value = how many, detail = the album's size
+--- band after them.
+function Analytics.stamps(player: any, new: number, total: number)
+	local n = math.floor(tonumber(new) or 0)
+	if n <= 0 then
+		return
+	end
+	local t = math.floor(tonumber(total) or 0)
+	local band = if t < 10 then "1-9" elseif t < 25 then "10-24" elseif t < 50 then "25-49" elseif t < 100 then "50-99" else "100+"
+	custom(player, "Passport Stamps", n, nil, band .. " stamps")
+end
+
+--- (this fork; the server, server/Progress) The daily challenges and the login streak (Data/Daily):
+--- "Daily Done" (value 1, detail: the challenge id) when a match completes one, "Daily Claimed" (value:
+--- its Stars, detail: the challenge id) when it is claimed, "Daily Streak" (value: the strip's day 1..7,
+--- detail: "day N") when today's streak is claimed.
+Analytics.DAILY = { done = "Daily Done", claimed = "Daily Claimed", streak = "Daily Streak" }
+function Analytics.daily(player: any, what: string, value: number, detail: string?)
+	local name = Analytics.DAILY[what]
+	if name == nil then
+		return
+	end
+	local d = if type(detail) == "string" and #detail <= 24 and string.match(detail, "^[%w_ ]+$") then detail else nil
+	local e = entries[player]
+	custom(player, name, math.clamp(math.floor(tonumber(value) or 0), 0, 100000), if e ~= nil then e.match else nil, d)
 end
 
 --- Who on this server is doing what now, for the lobby service's live stats page (how many people

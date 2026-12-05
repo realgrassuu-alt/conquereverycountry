@@ -295,7 +295,7 @@ function CommandBar._build_sections(self)
 	self.tray = GlassPanel.new(10.0, 8.0, T.R_LG, true, 18)
 	self.tray:set_visible(false)
 	self:add_child(self.tray)
-	local tb = W.Button.new("BUILD", "GlassButton")
+	local tb = W.Button.new("Build", "GlassButton")
 	tb.toggle_mode = true
 	tb:set_icon("city")
 	tb:add_theme_constant_override("icon_max_width", 18)
@@ -401,8 +401,8 @@ function CommandBar._apply_fixed_widths(self, compact: boolean)
 	T.fix_width(self._committed, w_war, W.ALIGN_RIGHT)
 	T.fix_width(self._gold, w_gold)
 	T.fix_width(self._income, w_rate, W.ALIGN_RIGHT)
-	local cap_troops = T.text_width("TROOPS", small, 700) + 6.0
-	local cap_gold = T.text_width("GOLD", small, 700) + 4.0
+	local cap_troops = T.text_width("Troops", small, 700) + 6.0
+	local cap_gold = T.text_width("Gold", small, 700) + 4.0
 	local troops_w = math.max(w_val + 5.0 + w_cap, 12.0 + 6.0 + cap_troops + 8.0 + w_rate)
 	troops_w = math.max(troops_w, 40.0 + 6.0 + w_war)
 	self._troops_box:set_min_size(Vector2.new(troops_w, 0))
@@ -503,7 +503,9 @@ end
 --- and a slot per unlocked Arsenal kind. UIRoot: how wide the screen must be for the wide flow.
 function CommandBar.extra_width(self): number
 	local shop = math.max(CommandBar.SHOP_W, TrayFit.shop_width(#self._shop:locked()))
-	return 62.0 * #self:_unlocked_arsenal() + shop + 4.0
+	-- (this fork: the slots past upstream's ten, the new buildings', count too)
+	local more = math.max(0, #UIRules().ACTIONS - 10)
+	return 62.0 * #self:_unlocked_arsenal() + 58.0 * more + shop + 4.0
 end
 
 --- Placement feedback: highlights the slot and, on touch, shows "Tap your land… · Cancel".
@@ -698,7 +700,8 @@ function CommandBar._reflow(self)
 		-- One row when it fits between the safe edges (the ten slots, the unlocked Arsenal kinds and
 		-- the SHOP button: the slots narrow a little first, then SHOP), else builds over nukes.
 		local avail = ctx.vp.X - ctx.insets.x - ctx.insets.z - 16.0
-		local fit = TrayFit.fit(avail, 10 + #self:_unlocked_arsenal(), #self._shop:locked())
+		-- (this fork: every action slot, not upstream's ten: the new buildings add theirs)
+		local fit = TrayFit.fit(avail, #UIRules().ACTIONS + #self:_unlocked_arsenal(), #self._shop:locked())
 		for _, b in pairs(self.buttons) do
 			b:set_slot_width(fit.slot_w)
 		end
@@ -777,7 +780,9 @@ function CommandBar.refresh(self, animate: boolean?)
 	-- Growth: the troop-rate label — "+{troops gained per second}/s" (NumberFormat clamps
 	-- at 0, so a nation above its cap after losing land reads +0/s), green while the rate is not
 	-- falling and orange once it is (sample_growth). Attacks spend troops but do not slow it.
-	local per_tick = Rules.troop_growth(o.kind, o.troops, math.max(o.max_troops, 1), self:_difficulty())
+	-- (the Barracks' troop boost counts: the label shows what the sim grows)
+	local boost = if self.ctx.rules ~= nil then self.ctx.rules:troop_boost() else nil
+	local per_tick = Rules.troop_growth(o.kind, o.troops, math.max(o.max_troops, 1), self:_difficulty(), boost)
 	self._rate = per_tick * Defs.TICK_RATE
 	self._growth:set_text(UIRules().troop_rate_text(self._rate))
 	T.set_font_color(self._growth, if self._rate_up then T.GREEN else T.ORANGE)
@@ -878,7 +883,9 @@ function CommandBar.sample_growth(self)
 		return
 	end
 	local Rules = UITheme.core("Rules")
-	local rate = Rules.troop_growth(o.kind, o.troops, math.max(o.max_troops, 1), self:_difficulty())
+	-- (the Barracks' troop boost counts: the label shows what the sim grows)
+	local boost = if self.ctx.rules ~= nil then self.ctx.rules:troop_boost() else nil
+	local rate = Rules.troop_growth(o.kind, o.troops, math.max(o.max_troops, 1), self:_difficulty(), boost)
 	self._rate_up = UIRules().troop_rate_rising(rate, self._last_growth)
 	self._last_growth = rate
 end

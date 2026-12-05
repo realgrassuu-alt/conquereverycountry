@@ -171,7 +171,7 @@ function TargetCard.show_target(self, t: number, k: string, act: any)
 		local rel = ctx:relation(self.owner_id)
 		self._badge:set_visible(rel ~= "")
 		local rc = ctx:relation_color(rel)
-		self._badge_l:set_text(string.upper(rel))
+		self._badge_l:set_text(UITheme.sentence(rel))
 		self._badge_l:set_color(rc)
 		self._badge:add_theme_stylebox_override(
 			"panel",
